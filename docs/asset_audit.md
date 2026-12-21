@@ -16,7 +16,21 @@ Official references:
 - [ZeroMQ Remote API, version 1](https://manual.coppeliarobotics.com/zmqRemoteApiOverview.html)
 - [CoppeliaSim version history](https://manual.coppeliarobotics.com/versionInfo.html)
 
-No live API connection test was performed, so connectivity is not claimed.
+## Live connection validation
+
+Tested on 2026-12-21 against a running CoppeliaSim Edu 4.11 blank scene:
+
+- **Command:** `python -m src.smoke_test`, after activating `.venv`
+- **Interpreter:** Python 3.14.0 from the project virtual environment
+- **Client:** `coppeliasim-python` 4.11.0.post2
+- **Endpoint:** `127.0.0.1:24020`
+- **Connection:** Remote API v2 connected successfully
+- **Stepping:** synchronized mode; 10/10 `sim.self.step()` calls completed
+- **Shutdown:** simulation stopped and `remote_api.cleanup()` completed
+
+The first attempt from an unactivated shell resolved the global Python interpreter and failed before trying the API with `ModuleNotFoundError: No module named 'dotenv'`. Activating `.venv` and rerunning the documented command passed. The machine's registered Python versions were 3.14 and 3.11; the stated Python 3.15 environment was not present in this workspace. The installed v2 client supports the tested Python 3.14 runtime.
+
+This validates only connection and synchronized stepping in the blank scene. No robot motion was implemented, and no robot scene was created.
 
 ## Robot arm and manipulator candidates
 

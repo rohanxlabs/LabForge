@@ -10,7 +10,7 @@ A code-first CoppeliaSim project for a fixed-position, single test-tube pick-and
 - Existing CoppeliaSim robot models will be evaluated and reused where suitable
 
 ## Project status
-**Preparation milestone:** CoppeliaSim Edu 4.11 and its ZeroMQ Remote API v2 client have been audited. Robot and gripper selection, model-browser inspection, and scene creation remain pending.
+**Connection validation complete:** CoppeliaSim Edu 4.11 connected through ZeroMQ Remote API v2; synchronized stepping completed 10/10 steps and the simulation and API client shut down cleanly. Robot and gripper selection, model-browser inspection, and scene creation remain pending.
 
 ## Quick start
 1. Install CoppeliaSim and open it once.
@@ -32,6 +32,7 @@ A code-first CoppeliaSim project for a fixed-position, single test-tube pick-and
    python -m src.smoke_test
    ```
    The v2 broker uses port `24020` by default. Override `COPPELIASIM_HOST` or `COPPELIASIM_PORT` in `.env` if your setup uses a different endpoint.
+   Run this after activating `.venv`; an unactivated shell may resolve a global Python that does not have the project dependencies. If needed, use `.\.venv\Scripts\python.exe -m src.smoke_test`.
 
 ## Important next step
 Open CoppeliaSim's Model Browser and inspect the robot arms and grippers actually available in your installation. We will select the robot before writing robot-specific import, joint and IK code.

@@ -6,6 +6,7 @@ enabled, then run this module from the project virtual environment.
 
 import os
 import sys
+import traceback
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -38,27 +39,17 @@ def main() -> int:
         )
         return 2
 
+    remote_api = None
+    connection_established = False
+    simulation_started = False
+    exit_code = 0
+    steps_completed = 0
     try:
         remote_api = ZMQRemoteAPI(host=host, broker_port=broker_port)
         sim.Object._callMethod = remote_api.call
-    except Exception as exc:
-        print(
-            f"Could not connect to the CoppeliaSim Remote API v2 broker at "
-            f"{host}:{broker_port}: {exc}",
-            file=sys.stderr,
-        )
-        print(
-            "Start CoppeliaSim and enable its 'ZMQ remote API v2' add-on. "
-            "The default v2 broker port is 24020; set COPPELIASIM_HOST and "
-            "COPPELIASIM_PORT in .env if you changed it.",
-            file=sys.stderr,
-        )
-        return 1
+        connection_established = True
+        print(f"Connected to CoppeliaSim Remote API v2 at {host}:{broker_port}.")
 
-    print("Connected to CoppeliaSim Remote API v2.")
-    simulation_started = False
-    exit_code = 0
-    try:
         sim.self.setStepping(True)
         sim.scene.simulation.start()
         simulation_started = True
@@ -66,11 +57,30 @@ def main() -> int:
 
         for _ in range(10):
             sim.self.step()
-            print(f"Simulation time: {sim.scene.simulation.time:.3f} s")
+            steps_completed += 1
+            print(
+                f"Completed synchronized step {steps_completed}/10; "
+                f"simulation time: {sim.scene.simulation.time:.3f} s"
+            )
     except KeyboardInterrupt:
-        print("Interrupted; stopping simulation.")
+        print("Interrupted; stopping simulation.", file=sys.stderr)
+        exit_code = 130
     except Exception as exc:
-        print(f"Simulation control failed: {exc}", file=sys.stderr)
+        if connection_established:
+            print(f"Simulation control failed: {exc}", file=sys.stderr)
+        else:
+            print(
+                f"Could not connect to the CoppeliaSim Remote API v2 broker at "
+                f"{host}:{broker_port}: {exc}",
+                file=sys.stderr,
+            )
+            print(
+                "Start CoppeliaSim and enable its 'ZMQ remote API v2' add-on. "
+                "The default v2 broker port is 24020; set COPPELIASIM_HOST and "
+                "COPPELIASIM_PORT in .env if you changed it.",
+                file=sys.stderr,
+            )
+        traceback.print_exc(file=sys.stderr)
         exit_code = 1
     finally:
         if simulation_started:
@@ -79,12 +89,23 @@ def main() -> int:
                 print("Simulation stopped.")
             except Exception as exc:
                 print(f"Could not stop simulation cleanly: {exc}", file=sys.stderr)
+                traceback.print_exc(file=sys.stderr)
                 exit_code = 1
-        try:
-            remote_api.cleanup()
-        except Exception as exc:
-            print(f"Could not close the Remote API connection cleanly: {exc}", file=sys.stderr)
-            exit_code = 1
+        if remote_api is not None:
+            try:
+                remote_api.cleanup()
+                print("Remote API connection closed.")
+            except Exception as exc:
+                print(f"Could not close the Remote API connection cleanly: {exc}", file=sys.stderr)
+                traceback.print_exc(file=sys.stderr)
+                exit_code = 1
+
+    print(f"Simulation steps completed: {steps_completed}/10.")
+    if exit_code == 0 and steps_completed == 10:
+        print("Smoke test completed successfully.")
+    elif exit_code == 0:
+        print("Smoke test did not complete any simulation steps.", file=sys.stderr)
+        exit_code = 1
 
     return exit_code
 
