@@ -1,0 +1,13 @@
+# Provisional standard test-tube dimensions. Measure the actual tube before final design.
+units: metres
+test_tube:
+  length: 0.100
+  outer_diameter: 0.016
+  mass: 0.010
+  orientation: vertical
+  capped: unknown
+grasp:
+  contact_region: straight_body
+  approach_axis: z
+  initial_grasp_model: simplified_attachment
+  later_grasp_model: physics_contact

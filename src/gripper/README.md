@@ -1,0 +1,1 @@
+# Gripper module\nGripper open/close commands and grasp verification.\n

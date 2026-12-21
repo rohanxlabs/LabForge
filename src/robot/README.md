@@ -1,0 +1,1 @@
+# Robot module\nRobot model adapter, joint mapping, joint limits and end-effector frames will be implemented after selecting the installed robot model.\n

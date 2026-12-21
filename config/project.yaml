@@ -1,0 +1,12 @@
+project:
+  name: LabForge
+  version: 0.1.0
+  task: single_test_tube_pick_and_place
+  simulator: CoppeliaSim
+  development_language: Python
+
+development:
+  scene_name: LabForge
+  scene_file: simulation/scenes/LabForge.ttt
+  robot_model: not_selected
+  gripper_model: not_selected

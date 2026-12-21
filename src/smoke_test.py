@@ -1,0 +1,93 @@
+"""Minimal connection and synchronized-stepping check for CoppeliaSim API v2.
+
+Start CoppeliaSim with a blank scene and its ZeroMQ Remote API v2 service
+enabled, then run this module from the project virtual environment.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[1]
+
+try:
+    import sim
+    from sim.zmqremoteapi import ZMQRemoteAPI
+except ImportError as exc:
+    raise SystemExit(
+        "CoppeliaSim Remote API v2 client is unavailable. Activate the project "
+        "environment and install the documented coppeliasim-python package. "
+        f"Details: {exc}"
+    ) from exc
+
+
+def main() -> int:
+    load_dotenv(ROOT / ".env")
+    host = os.getenv("COPPELIASIM_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    port_value = os.getenv("COPPELIASIM_PORT", "24020").strip() or "24020"
+    try:
+        broker_port = int(port_value)
+        if not 1 <= broker_port <= 65535:
+            raise ValueError
+    except ValueError:
+        print(
+            f"Invalid COPPELIASIM_PORT value {port_value!r}; expected a port from 1 to 65535.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        remote_api = ZMQRemoteAPI(host=host, broker_port=broker_port)
+        sim.Object._callMethod = remote_api.call
+    except Exception as exc:
+        print(
+            f"Could not connect to the CoppeliaSim Remote API v2 broker at "
+            f"{host}:{broker_port}: {exc}",
+            file=sys.stderr,
+        )
+        print(
+            "Start CoppeliaSim and enable its 'ZMQ remote API v2' add-on. "
+            "The default v2 broker port is 24020; set COPPELIASIM_HOST and "
+            "COPPELIASIM_PORT in .env if you changed it.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print("Connected to CoppeliaSim Remote API v2.")
+    simulation_started = False
+    exit_code = 0
+    try:
+        sim.self.setStepping(True)
+        sim.scene.simulation.start()
+        simulation_started = True
+        print("Simulation started in synchronized stepping mode.")
+
+        for _ in range(10):
+            sim.self.step()
+            print(f"Simulation time: {sim.scene.simulation.time:.3f} s")
+    except KeyboardInterrupt:
+        print("Interrupted; stopping simulation.")
+    except Exception as exc:
+        print(f"Simulation control failed: {exc}", file=sys.stderr)
+        exit_code = 1
+    finally:
+        if simulation_started:
+            try:
+                sim.scene.simulation.stop()
+                print("Simulation stopped.")
+            except Exception as exc:
+                print(f"Could not stop simulation cleanly: {exc}", file=sys.stderr)
+                exit_code = 1
+        try:
+            remote_api.cleanup()
+        except Exception as exc:
+            print(f"Could not close the Remote API connection cleanly: {exc}", file=sys.stderr)
+            exit_code = 1
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

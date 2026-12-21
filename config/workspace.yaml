@@ -1,0 +1,20 @@
+# Provisional layout values in metres. Replace after choosing the robot and measuring racks.
+units: metres
+world:
+  origin: [0.0, 0.0, 0.0]
+  up_axis: z
+table:
+  size: [0.80, 0.60, 0.05]
+  position: [0.0, 0.0, 0.75]
+robot:
+  base_position: [0.0, -0.15, 0.775]
+racks:
+  source:
+    position: [-0.20, 0.15, 0.775]
+  destination:
+    position: [0.20, 0.15, 0.775]
+targets:
+  home: [0.0, -0.05, 0.95]
+  pick: [-0.20, 0.15, 0.90]
+  place: [0.20, 0.15, 0.90]
+# Coordinates are conceptual placeholders. Validate reachability after robot selection.

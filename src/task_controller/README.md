@@ -1,0 +1,1 @@
+# Task controller\nState machine: HOME → APPROACH_PICK → GRASP → LIFT → TRANSFER → PLACE → RELEASE → RETREAT → HOME.\n

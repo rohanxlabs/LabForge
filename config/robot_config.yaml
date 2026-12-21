@@ -1,0 +1,10 @@
+robot:
+  model_name: not_selected
+  degrees_of_freedom: null
+  joint_names: []
+  base_frame: robot_base
+  tip_frame: tool_tip
+  target_frame: ik_target
+  notes:
+    - Select an installed CoppeliaSim model before filling this file.
+    - Record joint handles/names and joint limits from the imported model.
