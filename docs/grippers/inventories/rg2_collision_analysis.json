@@ -1,0 +1,25 @@
+{
+  "reported_pair": {
+    "a": {"handle":23,"path":"/RG2/leftJoint/leftLink/leftJoint/leftLink/leftForceSensor/leftTouch","object_type":"shape","parent_handle":22,"parent_path":"/RG2/leftJoint/leftLink/leftJoint/leftLink/leftForceSensor","relative_position_m":[0,0,0],"relative_quaternion_xyzw":[0,0.70710677,0,0.70710677],"visible":false,"collidable":false,"collection_self_collision_indicator":0,"convex":true,"dimensions_local_m":[0.0045004163,0.0200041738,0.0295017689]},
+    "b": {"handle":21,"path":"/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible","object_type":"shape","parent_handle":20,"parent_path":"/RG2/leftJoint/leftLink/leftJoint/leftLink","relative_position_m":[-0.000717938,-0.0000018701,0.0041545331],"relative_quaternion_xyzw":[0.0000437691,0.0339666344,-0.0000331501,0.9994229674],"visible":true,"collidable":true,"collection_self_collision_indicator":2,"convex":false,"dimensions_local_m":[0.0176884534,0.0200016168,0.0607084566]},
+    "relationship": "Not direct parent-child. The touch is under the force sensor; the visible link is another descendant of the shared articulated finger branch."
+  },
+  "collision_collection": {
+    "membership": "No explicit collision collection ID or pair-exclusion membership was present in the saved object inventory. collectionSelfCollisionIndicator values are 0 for touch and 2 for visible link; these alone do not identify collection membership.",
+    "check_method": "leftTouch.checkCollision()",
+    "observed": "true in all four opening/closing samples; returned handles [23,21]",
+    "interpretation_limit": "A geometric query result is not proof that the physics engine resolves these objects as a colliding/respondable pair. The proxy itself is non-collidable."
+  },
+  "geometry_and_intent": {
+    "touch_role": "Hidden, non-collidable proxy attached at the force sensor frame; likely used for detection/measurement rather than a physical finger surface.",
+    "overlap": "The test reports intersection between proxy volume and visible link1. Their locations are in the same finger assembly and the proxy's baseline world orientation aligns its 4.5 mm dimension with the opening axis. The proxy appears embedded in/overlapped by the finger geometry by design, but exact mesh intersection and intended design cannot be proven from inventory alone.",
+    "classification": "1 — intentional sensor/proxy overlap (probable, moderate confidence)",
+    "not_classified_as": "No evidence of two independently moving rigid physical links interfering. The reported pair contains a hidden non-collidable proxy."
+  },
+  "right_side_equivalent": {
+    "a": {"handle":33,"path":"/RG2/rightJoint/rightLink/rightJoint/rightLink/rightForceSensor/rightTouch","object_type":"shape","visible":false,"collidable":false,"collection_self_collision_indicator":0,"convex":true,"dimensions_local_m":[0.0045004575,0.0200040676,0.0295018039]},
+    "b": {"handle":31,"path":"/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible","object_type":"shape","visible":true,"collidable":true,"collection_self_collision_indicator":2,"convex":false,"dimensions_local_m":[0.0176883547,0.0200015213,0.0607085657]},
+    "result": "Equivalent right pair was not queried in the saved functional test. Its near-mirrored dimensions and hierarchy suggest the same proxy-overlap design, but collision status remains unverified."
+  },
+  "risk": "Do not disable collision globally based on this result. If contact calculations use these proxies, replace or reposition them only in a copy after verifying their sensing role and the real collision geometry."
+}

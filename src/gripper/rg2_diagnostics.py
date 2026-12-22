@@ -1,0 +1,329 @@
+"""Prepare and run the isolated RG2 controller diagnostic scene.
+
+Usage (after loading rg2_controller_diagnostic.ttt in the installed CoppeliaSim
+4.11 GUI with ZeroMQ Remote API 2 enabled on port 24021):
+
+    python -m src.gripper.rg2_diagnostics --prepare
+    python -m src.gripper.rg2_diagnostics --run
+
+Preparation only changes the diagnostic scene. Every run writes a new inventory
+file and never overwrites earlier audit or test data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import socket
+import sys
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .rg2_controller import RG2BoundedController
+from .rg2_measurements import (
+    CENTER_JOINT_PATH,
+    LEFT_LINK_PATH,
+    LEFT_TOUCH_PATH,
+    OPEN_JOINT_PATH,
+    RIGHT_LINK_PATH,
+    RIGHT_TOUCH_PATH,
+    RG2MeasurementSystem,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCENE_PATH = ROOT / "simulation" / "scenes" / "rg2_controller_diagnostic.ttt"
+MODEL_COPY = ROOT / "simulation" / "models" / "grippers" / "RG2_LabForge.ttm"
+INSTALLED_MODEL = Path(
+    r"C:\Program Files\CoppeliaRobotics\CoppeliaSimEdu\models\components\grippers\RG2.ttm"
+)
+RESULTS_DIR = ROOT / "docs" / "grippers" / "inventories"
+FIXED_TIME_STEP_S = 0.005
+CYLINDER_NAME = "RG2_DiagnosticCylinder_16mm"
+_ACTIVE_CONTROLLER: RG2BoundedController | None = None
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def require_remote(host: str, port: int) -> tuple[Any, Any]:
+    try:
+        with socket.create_connection((host, port), timeout=2.0):
+            pass
+    except OSError as exc:
+        raise RuntimeError(
+            f"No CoppeliaSim ZeroMQ API broker at {host}:{port}: {exc}. "
+            "The CoppeliaSim Edu build requires its GUI process; load the "
+            "diagnostic scene there and enable the Remote API 2 server addon."
+        ) from exc
+    try:
+        import sim
+        from sim.zmqremoteapi import ZMQRemoteAPI
+    except ImportError as exc:
+        raise RuntimeError(f"CoppeliaSim Python Remote API client unavailable: {exc}") from exc
+    remote = ZMQRemoteAPI(host=host, broker_port=port)
+    sim.Object._callMethod = remote.call
+    return sim, remote
+
+
+def assert_scene(sim: Any) -> None:
+    scene_path = str(sim.scene.path)
+    if SCENE_PATH.name.lower() not in scene_path.lower():
+        raise RuntimeError(f"Wrong active scene: {scene_path!r}; expected {SCENE_PATH.name}")
+    if int(sim.scene.simulation.state) != 0:
+        raise RuntimeError("Diagnostic scene must be stopped before preparation or a run")
+
+
+def verify_model_copy_in_runtime(sim: Any) -> dict[str, Any]:
+    if not MODEL_COPY.is_file() or not INSTALLED_MODEL.is_file():
+        raise RuntimeError("Installed or LabForge RG2 model file is missing")
+    source_hash = sha256(INSTALLED_MODEL)
+    copy_hash = sha256(MODEL_COPY)
+    if source_hash != copy_hash:
+        raise RuntimeError("RG2_LabForge.ttm does not match the installed RG2.ttm")
+    model, info = sim.scene.loadModel(str(MODEL_COPY), {"offset": [0.0, 0.5, 0.0]})
+    try:
+        if not bool(model.modelBase):
+            raise RuntimeError("Runtime-loaded model copy does not report modelBase=true")
+        if len(list(model.children)) == 0:
+            raise RuntimeError("Runtime-loaded model copy has no child objects")
+        return {
+            "runtime_load_verified": True,
+            "runtime_info": str(info),
+            "model_base": bool(model.modelBase),
+            "immediate_child_count": len(list(model.children)),
+            "source_sha256": source_hash,
+            "copy_sha256": copy_hash,
+            "copy_bytes": MODEL_COPY.stat().st_size,
+            "installed_model": str(INSTALLED_MODEL),
+            "copy_path": str(MODEL_COPY),
+        }
+    finally:
+        model.removeModel()
+
+
+def prepare_scene(sim: Any) -> dict[str, Any]:
+    assert_scene(sim)
+    model_verification = verify_model_copy_in_runtime(sim)
+
+    embedded_base = sim.scene.getObject("/RG2")
+    starting_base_pose = list(embedded_base.getPose())
+    embedded_base.removeModel()
+    base, load_info = sim.scene.loadModel(str(MODEL_COPY))
+    base.setPose(starting_base_pose)
+    if not bool(base.modelBase):
+        raise RuntimeError("Loaded LabForge model copy did not retain modelBase=true")
+    script_object = sim.scene.getObject("/RG2/Script")
+    script = sim.Object(script_object.script.handle)
+    script_source = script.getStringProperty("code")
+    script_enabled = bool(script.getBoolProperty("enabled"))
+    if not script_source.strip():
+        raise RuntimeError("Loaded RG2 model copy has no readable embedded script source")
+    if not script_enabled:
+        raise RuntimeError("Embedded RG2 controller script is disabled in the model copy")
+    base.setBoolProperty("dynamics.dynamic", False)
+    base_fixed = not bool(base.getBoolProperty("dynamics.dynamic"))
+    if not base_fixed:
+        raise RuntimeError("Could not make the diagnostic RG2 base static")
+
+    sim.scene.simulation.timeStep = FIXED_TIME_STEP_S
+    if abs(float(sim.scene.simulation.timeStep) - FIXED_TIME_STEP_S) > 1e-9:
+        raise RuntimeError("Could not apply the bounded diagnostic simulation time step")
+
+    try:
+        cylinder = sim.scene.getObject("/" + CYLINDER_NAME)
+        cylinder_created = False
+    except Exception:
+        cylinder = sim.scene.createObject(
+            {
+                "type": "shape",
+                "name": CYLINDER_NAME,
+                "cylinder": {"radius": 0.008, "length": 0.060, "open": False},
+                "dynamics.dynamic": False,
+                "collidable": True,
+                "visible": True,
+            }
+        )
+        cylinder_created = True
+    cylinder.setBoolProperty("dynamics.dynamic", False)
+    cylinder.collidable = True
+    cylinder.visible = True
+    cylinder.setPose([0.0, 0.30, 0.0, 0.0, 0.0, 0.0, 1.0], {"relativeToObject": base.handle})
+    dims = [float(x) for x in cylinder.dimension]
+    if abs(max(dims[:2]) - 0.016) > 0.001:
+        raise RuntimeError(f"Diagnostic reference cylinder is not 16 mm: dimensions {dims}")
+
+    frame_definitions = {
+        "base_frame": {"object": "/RG2", "pose": "object origin, quaternion from sampled pose"},
+        "left_contact_frame": {"object": LEFT_TOUCH_PATH, "point": "proxy local -X face center"},
+        "right_contact_frame": {"object": RIGHT_TOUCH_PATH, "point": "proxy local +X face center"},
+        "left_touch_proxy": LEFT_TOUCH_PATH,
+        "right_touch_proxy": RIGHT_TOUCH_PATH,
+        "gripper_centreline": "base-local plane x=0; direction along local Z",
+        "opening_axis": "base-local +X",
+        "frame_storage": "calculated from touch object poses/dimensions in rg2_measurements; base pose is recorded with every sample",
+    }
+    sim.scene.save(str(SCENE_PATH))
+    return {
+        "scene_path": str(SCENE_PATH),
+        "active_model_path": str(MODEL_COPY),
+        "active_model_load_info": str(load_info),
+        "embedded_script": {
+            "path": "/RG2/Script",
+            "enabled": script_enabled,
+            "source_sha256": hashlib.sha256(script_source.encode("utf-8")).hexdigest(),
+            "source": script_source,
+        },
+        "base_fixed": base_fixed,
+        "base_pose_world_xyzw": list(base.getPose()),
+        "time_step_s": float(sim.scene.simulation.timeStep),
+        "cylinder_path": "/" + CYLINDER_NAME,
+        "cylinder_dimensions_m": dims,
+        "cylinder_created": cylinder_created,
+        "frame_definitions": frame_definitions,
+        "model_copy": model_verification,
+        "scene_saved": True,
+    }
+
+
+def run_diagnostics(sim: Any, cycles: int) -> dict[str, Any]:
+    global _ACTIVE_CONTROLLER
+    assert_scene(sim)
+    base = sim.scene.getObject("/RG2")
+    if bool(base.getBoolProperty("dynamics.dynamic")):
+        raise RuntimeError("RG2 root is dynamic; run --prepare before motion validation")
+    if abs(float(sim.scene.simulation.timeStep) - FIXED_TIME_STEP_S) > 1e-9:
+        raise RuntimeError("Unexpected scene time step; run --prepare before motion validation")
+
+    measurements = RG2MeasurementSystem(sim.scene)
+    start = measurements.sample("pre-run")
+    open_ctrl = int(measurements.open_joint._call(
+        measurements.open_joint.handle, "getIntProperty", "dynamics.ctrlMode"
+    ))
+    center_ctrl = int(measurements.center_joint._call(
+        measurements.center_joint.handle, "getIntProperty", "dynamics.ctrlMode"
+    ))
+    open_mode = int(measurements.open_joint._call(
+        measurements.open_joint.handle, "getIntProperty", "mode"
+    ))
+    if open_mode != 5 or open_ctrl != 4 or center_ctrl != 16:
+        raise RuntimeError(
+            f"Unexpected RG2 control modes: openCloseJoint mode/ctrl={open_mode}/{open_ctrl}, "
+            f"centerJoint ctrl={center_ctrl}; expected dynamic/velocity and custom callback."
+        )
+    bounds = start["joints"]["openCloseJoint_bounds_m"]
+    q0 = start["joints"]["openCloseJoint_position_m"]
+    if q0 < bounds[0] + 0.001 or q0 > bounds[1] - 0.001:
+        raise RuntimeError(f"Starting openCloseJoint position is too near a limit: {q0}")
+
+    controller = RG2BoundedController(sim, measurements, max_steps=1200, cycles=cycles)
+    controller.pre_run_sample = start
+    _ACTIVE_CONTROLLER = controller
+    run_result = controller.start()
+    return {
+        "status": "completed",
+        "scene": str(SCENE_PATH),
+        "simulator": "CoppeliaSim Edu 4.11 / ZeroMQ Remote API v2",
+        "time_step_s": float(sim.scene.simulation.timeStep),
+        "verified_control_modes": {
+            "openCloseJoint_joint_mode_raw": open_mode,
+            "openCloseJoint_control_mode_raw": open_ctrl,
+            "centerJoint_control_mode_raw": center_ctrl,
+        },
+        "cycles_requested": cycles,
+        "cycles_completed": len(run_result["cycles"]),
+        "pre_run_sample": start,
+        "controller_result": run_result,
+        "collision_pair_definitions": {
+            "left": [LEFT_TOUCH_PATH, LEFT_LINK_PATH],
+            "right": [RIGHT_TOUCH_PATH, RIGHT_LINK_PATH],
+            "expected_proxy_overlaps_are_reported_not_suppressed": True,
+        },
+        "tube_or_glass_grasp_tested": False,
+    }
+
+
+def result_path() -> Path:
+    base = RESULTS_DIR / "rg2_controller_results.json"
+    if not base.exists():
+        return base
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    candidate = RESULTS_DIR / f"rg2_controller_results_{stamp}.json"
+    index = 1
+    while candidate.exists():
+        candidate = RESULTS_DIR / f"rg2_controller_results_{stamp}_{index}.json"
+        index += 1
+    return candidate
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--prepare", action="store_true")
+    mode.add_argument("--run", action="store_true")
+    parser.add_argument("--host", default=os.getenv("COPPELIASIM_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=24021)
+    parser.add_argument("--cycles", type=int, default=10)
+    args = parser.parse_args(argv)
+    if not 1 <= args.port <= 65535 or args.cycles < 1:
+        parser.error("port must be 1..65535 and cycles must be positive")
+
+    payload: dict[str, Any] = {
+        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "mode": "prepare" if args.prepare else "run",
+        "host": args.host,
+        "port": args.port,
+        "cycles_requested": args.cycles,
+        "status": "failed",
+        "warnings": [],
+    }
+    remote = None
+    sim = None
+    try:
+        sim, remote = require_remote(args.host, args.port)
+        if args.prepare:
+            payload["preparation"] = prepare_scene(sim)
+            payload["status"] = "prepared"
+        else:
+            payload.update(run_diagnostics(sim, args.cycles))
+    except KeyboardInterrupt:
+        payload["status"] = "interrupted"
+        payload["error"] = "Ctrl+C received; controller cleanup requested simulation stop."
+        if _ACTIVE_CONTROLLER is not None:
+            payload["partial_controller_data"] = _ACTIVE_CONTROLLER.partial_snapshot()
+    except Exception as exc:
+        payload["error"] = str(exc)
+        payload["traceback"] = traceback.format_exc()
+        if _ACTIVE_CONTROLLER is not None:
+            payload["partial_controller_data"] = _ACTIVE_CONTROLLER.partial_snapshot()
+    finally:
+        if sim is not None:
+            try:
+                if int(sim.scene.simulation.state) != 0:
+                    sim.scene.simulation.stop()
+            except Exception as exc:
+                payload.setdefault("cleanup_errors", []).append(f"stop: {exc}")
+        if remote is not None:
+            try:
+                remote.cleanup()
+            except Exception as exc:
+                payload.setdefault("cleanup_errors", []).append(f"remote cleanup: {exc}")
+
+    out = result_path()
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"RG2 diagnostic {payload['status']}; result: {out}")
+    return 0 if payload["status"] in {"prepared", "completed"} else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

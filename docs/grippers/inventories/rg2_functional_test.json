@@ -1,0 +1,532 @@
+{
+  "test": {
+    "test_scene": "E:\\Projects\\LabForge\\simulation\\scenes\\rg2_functional_test.ttt",
+    "remote_api": "ZeroMQ Remote API v2 / object-oriented sim-2",
+    "endpoint": "127.0.0.1:24020",
+    "exit_code": 0,
+    "simulation_steps_completed": 25,
+    "simulation_was_started": true,
+    "scene_originals_modified": false,
+    "friction_grasp_tested": false
+  },
+  "control_interface": {
+    "script_handle": 1010164,
+    "script_type": "simulation",
+    "language": "lua",
+    "enabled": true,
+    "state_when_loaded": 0,
+    "control_signal": "signal.RG2_open",
+    "open_value": 1,
+    "close_value": 0,
+    "script_motor_velocity_m_s": 0.05,
+    "script_motor_force_n": 20,
+    "center_joint_callback": "error = (-openCloseJoint_position / 2) - centerJoint_position; velocity = error * 20",
+    "api_method_used": "scene._call(setIntProperty/getIntProperty) for the existing script signal; synchronized stepping via sim.self.step"
+  },
+  "baseline": {
+    "open_joint": {
+      "handle": 37,
+      "name": "openCloseJoint",
+      "position": 0.0,
+      "bounds": [
+        -0.04800000041723251,
+        0.05380000174045563
+      ],
+      "dynamic_control_mode_raw": 4,
+      "joint_mode_raw": 5
+    },
+    "center_joint": {
+      "handle": 58,
+      "name": "centerJoint",
+      "position": 0.0,
+      "bounds": [
+        -0.5,
+        0.5
+      ],
+      "dynamic_control_mode_raw": 16,
+      "joint_mode_raw": 5
+    },
+    "inner_gap": {
+      "left_world_position_m": [
+        0.025847798396682935,
+        1.1346299356856977e-07,
+        0.31162914355217786
+      ],
+      "right_world_position_m": [
+        -0.025847797293957107,
+        1.491669454849823e-07,
+        0.31162914212079285
+      ],
+      "left_shape_dimension_m": [
+        0.0045004163052727916,
+        0.020004173775357327,
+        0.029501768890659273
+      ],
+      "right_shape_dimension_m": [
+        0.004500457541200133,
+        0.020004067609707236,
+        0.029501803925238653
+      ],
+      "touch_center_separation_x_m": 0.05169559569064004,
+      "projected_inner_gap_m": 0.04719515876740358,
+      "calculation": "abs(left_world_x - right_world_x) - (left_dim_x + right_dim_x)/2",
+      "classification": "CALCULATED",
+      "uncertainty_mm": 0.5
+    },
+    "startup_open_joint": {
+      "handle": 37,
+      "name": "openCloseJoint",
+      "position": -0.02435842833074242,
+      "bounds": [
+        -0.04800000041723251,
+        0.05380000174045563
+      ],
+      "dynamic_control_mode_raw": 4,
+      "joint_mode_raw": 5
+    },
+    "startup_center_joint": {
+      "handle": 58,
+      "name": "centerJoint",
+      "position": 0.010914953799063487,
+      "bounds": [
+        -0.5,
+        0.5
+      ],
+      "dynamic_control_mode_raw": 16,
+      "joint_mode_raw": 5
+    },
+    "startup_inner_gap": {
+      "left_world_position_m": [
+        0.014919546802232314,
+        -6.009563178716963e-05,
+        0.19634348646137031
+      ],
+      "right_world_position_m": [
+        -0.01116849835424087,
+        -6.954173469432868e-05,
+        0.1965060352270638
+      ],
+      "left_shape_dimension_m": [
+        0.0045004163052727916,
+        0.020004173775357327,
+        0.029501768890659273
+      ],
+      "right_shape_dimension_m": [
+        0.004500457541200133,
+        0.020004067609707236,
+        0.029501803925238653
+      ],
+      "touch_center_separation_x_m": 0.026088045156473186,
+      "projected_inner_gap_m": 0.021587608233236723,
+      "calculation": "abs(left_world_x - right_world_x) - (left_dim_x + right_dim_x)/2",
+      "classification": "CALCULATED",
+      "uncertainty_mm": 0.5
+    }
+  },
+  "opening": [
+    {
+      "batch": 1,
+      "steps_completed_since_test_start": 10,
+      "direction": "open",
+      "motor": {
+        "handle": 37,
+        "name": "openCloseJoint",
+        "position": 0.0006427463777180786,
+        "bounds": [
+          -0.04800000041723251,
+          0.05380000174045563
+        ],
+        "dynamic_control_mode_raw": 4,
+        "joint_mode_raw": 5
+      },
+      "center": {
+        "handle": 58,
+        "name": "centerJoint",
+        "position": -0.005370876981521305,
+        "bounds": [
+          -0.5,
+          0.5
+        ],
+        "dynamic_control_mode_raw": 16,
+        "joint_mode_raw": 5
+      },
+      "geometry": {
+        "left_world_position_m": [
+          0.03910246661360649,
+          -1.0170390383344326e-05,
+          0.18453235875559573
+        ],
+        "right_world_position_m": [
+          -0.03446943662931416,
+          4.6017585470311e-05,
+          0.18365332663815537
+        ],
+        "left_shape_dimension_m": [
+          0.0045004163052727916,
+          0.020004173775357327,
+          0.029501768890659273
+        ],
+        "right_shape_dimension_m": [
+          0.004500457541200133,
+          0.020004067609707236,
+          0.029501803925238653
+        ],
+        "touch_center_separation_x_m": 0.07357190324292065,
+        "projected_inner_gap_m": 0.0690714663196842,
+        "calculation": "abs(left_world_x - right_world_x) - (left_dim_x + right_dim_x)/2",
+        "classification": "CALCULATED",
+        "uncertainty_mm": 0.5
+      },
+      "left_finger_delta_m": [
+        0.0243927531755446,
+        -1.4021276079213435e-05,
+        -0.01224932556561284
+      ],
+      "right_finger_delta_m": [
+        -0.025647701406439467,
+        3.1180192946611274e-05,
+        -0.013012342879846678
+      ],
+      "motor_delta_m": 0.03250013128188514,
+      "finger_symmetry_error_x_m": 0.001254948230894868,
+      "left_touch_collision": {
+        "result": true,
+        "colliding_handles": [
+          23,
+          21
+        ]
+      }
+    },
+    {
+      "batch": 2,
+      "steps_completed_since_test_start": 15,
+      "direction": "open",
+      "motor": {
+        "handle": 37,
+        "name": "openCloseJoint",
+        "position": 0.05379999096354213,
+        "bounds": [
+          -0.04800000041723251,
+          0.05380000174045563
+        ],
+        "dynamic_control_mode_raw": 4,
+        "joint_mode_raw": 5
+      },
+      "center": {
+        "handle": 58,
+        "name": "centerJoint",
+        "position": -0.02684612851112189,
+        "bounds": [
+          -0.5,
+          0.5
+        ],
+        "dynamic_control_mode_raw": 16,
+        "joint_mode_raw": 5
+      },
+      "geometry": {
+        "left_world_position_m": [
+          0.05790319237702757,
+          0.0001439295514198451,
+          0.15604904185758833
+        ],
+        "right_world_position_m": [
+          -0.04758308307920414,
+          0.00014770326578091388,
+          0.15602955140998245
+        ],
+        "left_shape_dimension_m": [
+          0.0045004163052727916,
+          0.020004173775357327,
+          0.029501768890659273
+        ],
+        "right_shape_dimension_m": [
+          0.004500457541200133,
+          0.020004067609707236,
+          0.029501803925238653
+        ],
+        "touch_center_separation_x_m": 0.10548627545623171,
+        "projected_inner_gap_m": 0.10098583853299525,
+        "calculation": "abs(left_world_x - right_world_x) - (left_dim_x + right_dim_x)/2",
+        "classification": "CALCULATED",
+        "uncertainty_mm": 0.5
+      },
+      "left_finger_delta_m": [
+        0.015451823348400312,
+        -4.7341809699501816e-05,
+        -0.008690559512103596
+      ],
+      "right_finger_delta_m": [
+        0.01597142218962523,
+        5.111320563176011e-05,
+        0.002985613629644862
+      ],
+      "motor_delta_m": 0.0031915142635352556,
+      "finger_symmetry_error_x_m": 0.03142324553802554,
+      "left_touch_collision": {
+        "result": true,
+        "colliding_handles": [
+          23,
+          21
+        ]
+      }
+    }
+  ],
+  "closing": [
+    {
+      "batch": 1,
+      "steps_completed_since_test_start": 20,
+      "direction": "close",
+      "motor": {
+        "handle": 37,
+        "name": "openCloseJoint",
+        "position": 0.012100095904835323,
+        "bounds": [
+          -0.04800000041723251,
+          0.05380000174045563
+        ],
+        "dynamic_control_mode_raw": 4,
+        "joint_mode_raw": 5
+      },
+      "center": {
+        "handle": 58,
+        "name": "centerJoint",
+        "position": 0.0024428260103745575,
+        "bounds": [
+          -0.5,
+          0.5
+        ],
+        "dynamic_control_mode_raw": 16,
+        "joint_mode_raw": 5
+      },
+      "geometry": {
+        "left_world_position_m": [
+          0.21855884797863817,
+          -0.000619235717037815,
+          0.0231197161109966
+        ],
+        "right_world_position_m": [
+          0.21795111374402037,
+          -0.0006044762022892798,
+          0.05531066396583859
+        ],
+        "left_shape_dimension_m": [
+          0.0045004163052727916,
+          0.020004173775357327,
+          0.029501768890659273
+        ],
+        "right_shape_dimension_m": [
+          0.004500457541200133,
+          0.020004067609707236,
+          0.029501803925238653
+        ],
+        "touch_center_separation_x_m": 0.0006077342346177961,
+        "projected_inner_gap_m": -0.003892702688618666,
+        "calculation": "abs(left_world_x - right_world_x) - (left_dim_x + right_dim_x)/2",
+        "classification": "CALCULATED",
+        "uncertainty_mm": 0.5
+      },
+      "left_finger_delta_m": [
+        0.15719702039480543,
+        -0.0006866872599474926,
+        -0.14323855784427236
+      ],
+      "right_finger_delta_m": [
+        0.2494310412161871,
+        -0.0006451730940719597,
+        -0.11870298027917095
+      ],
+      "motor_delta_m": -0.036883343178420236,
+      "finger_symmetry_error_x_m": 0.4066280616109925,
+      "left_touch_collision": {
+        "result": true,
+        "colliding_handles": [
+          23,
+          21
+        ]
+      }
+    },
+    {
+      "batch": 2,
+      "steps_completed_since_test_start": 25,
+      "direction": "close",
+      "motor": {
+        "handle": 37,
+        "name": "openCloseJoint",
+        "position": -0.047999950045382156,
+        "bounds": [
+          -0.04800000041723251,
+          0.05380000174045563
+        ],
+        "dynamic_control_mode_raw": 4,
+        "joint_mode_raw": 5
+      },
+      "center": {
+        "handle": 58,
+        "name": "centerJoint",
+        "position": 0.024503960912793245,
+        "bounds": [
+          -0.5,
+          0.5
+        ],
+        "dynamic_control_mode_raw": 16,
+        "joint_mode_raw": 5
+      },
+      "geometry": {
+        "left_world_position_m": [
+          0.22237315517249662,
+          -0.00037280168616036737,
+          0.015119994625103881
+        ],
+        "right_world_position_m": [
+          0.22342586638486284,
+          -0.00033892166910954344,
+          0.019500700453435972
+        ],
+        "left_shape_dimension_m": [
+          0.0045004163052727916,
+          0.020004173775357327,
+          0.029501768890659273
+        ],
+        "right_shape_dimension_m": [
+          0.004500457541200133,
+          0.020004067609707236,
+          0.029501803925238653
+        ],
+        "touch_center_separation_x_m": 0.0010527112123662197,
+        "projected_inner_gap_m": -0.0034477257108702425,
+        "calculation": "abs(left_world_x - right_world_x) - (left_dim_x + right_dim_x)/2",
+        "classification": "CALCULATED",
+        "uncertainty_mm": 0.5
+      },
+      "left_finger_delta_m": [
+        0.00031552943528068145,
+        0.0001340558702242073,
+        -0.0035918611197671996
+      ],
+      "right_finger_delta_m": [
+        5.930099342760231e-05,
+        0.00015124034629429464,
+        -0.0022815018934189274
+      ],
+      "motor_delta_m": -0.0038843706557216973,
+      "finger_symmetry_error_x_m": 0.00037483042870828376,
+      "left_touch_collision": {
+        "result": true,
+        "colliding_handles": [
+          23,
+          21
+        ]
+      }
+    }
+  ],
+  "cylinders": [
+    {
+      "diameter_mm": 12,
+      "diameter_m": 0.012,
+      "placement_world_position_m": [
+        0.22239850068730174,
+        -0.0003642542683632806,
+        0.01777400007972086
+      ],
+      "gap_after_closing_m": -0.003627676535218039,
+      "geometrically_fit_at_minimum_gap": false,
+      "left_touch_distance_m": 0.0,
+      "right_touch_distance_m": 0.0,
+      "classification": "CALCULATED geometry compatibility",
+      "friction_grasp_tested": false
+    },
+    {
+      "diameter_mm": 16,
+      "diameter_m": 0.016,
+      "placement_world_position_m": [
+        0.22239850068730174,
+        -0.0003642542683632806,
+        0.01777400007972086
+      ],
+      "gap_after_closing_m": -0.0037810427291461507,
+      "geometrically_fit_at_minimum_gap": false,
+      "left_touch_distance_m": 0.0,
+      "right_touch_distance_m": 0.0,
+      "classification": "CALCULATED geometry compatibility",
+      "friction_grasp_tested": false
+    },
+    {
+      "diameter_mm": 18,
+      "diameter_m": 0.018,
+      "placement_world_position_m": [
+        0.22239850068730174,
+        -0.0003642542683632806,
+        0.01777400007972086
+      ],
+      "gap_after_closing_m": -0.0038416005388745905,
+      "geometrically_fit_at_minimum_gap": false,
+      "left_touch_distance_m": 0.0,
+      "right_touch_distance_m": 0.0,
+      "classification": "CALCULATED geometry compatibility",
+      "friction_grasp_tested": false
+    },
+    {
+      "diameter_mm": 20,
+      "diameter_m": 0.02,
+      "placement_world_position_m": [
+        0.22239850068730174,
+        -0.0003642542683632806,
+        0.01777400007972086
+      ],
+      "gap_after_closing_m": -0.003854612135093172,
+      "geometrically_fit_at_minimum_gap": false,
+      "left_touch_distance_m": 0.0,
+      "right_touch_distance_m": 0.0,
+      "classification": "CALCULATED geometry compatibility",
+      "friction_grasp_tested": false
+    }
+  ],
+  "failures": [],
+  "collision_observations": [
+    {
+      "result": true,
+      "colliding_handles": [
+        23,
+        21
+      ]
+    },
+    {
+      "result": true,
+      "colliding_handles": [
+        23,
+        21
+      ]
+    },
+    {
+      "result": true,
+      "colliding_handles": [
+        23,
+        21
+      ]
+    },
+    {
+      "result": true,
+      "colliding_handles": [
+        23,
+        21
+      ]
+    }
+  ],
+  "derived_results": {
+    "minimum_projected_inner_gap_m": -0.0034477257108702425,
+    "maximum_projected_inner_gap_m": 0.10098583853299525,
+    "startup_projected_inner_gap_m": 0.021587608233236723,
+    "opening_displacement_m": 0.07939823029975854,
+    "overall_left_x_movement_m": 0.042983645574795254,
+    "overall_right_x_movement_m": -0.03641458472496327,
+    "overall_finger_x_symmetry_error_m": 0.006569061149832,
+    "cylinder_fit_at_maximum_gap": {
+      "12": true,
+      "16": true,
+      "18": true,
+      "20": true
+    },
+    "safe_positive_minimum_gap_confirmed": false,
+    "selection_recommendation": "B"
+  }
+}

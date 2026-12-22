@@ -1,0 +1,11 @@
+{
+  "created_at_utc": "2026-12-22T18:40:34.102517+00:00",
+  "mode": "prepare",
+  "host": "127.0.0.1",
+  "port": 24021,
+  "cycles_requested": 10,
+  "status": "failed",
+  "warnings": [],
+  "error": "No CoppeliaSim ZeroMQ API broker at 127.0.0.1:24021: timed out. The CoppeliaSim Edu build requires its GUI process; load the diagnostic scene there and enable the Remote API 2 server addon.",
+  "traceback": "Traceback (most recent call last):\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 59, in require_remote\n    with socket.create_connection((host, port), timeout=2.0):\n         ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\Rohan\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\socket.py\", line 870, in create_connection\n    raise exceptions[0]\n  File \"C:\\Users\\Rohan\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\socket.py\", line 855, in create_connection\n    sock.connect(sa)\n    ~~~~~~~~~~~~^^^^\nTimeoutError: timed out\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 261, in main\n    sim, remote = require_remote(args.host, args.port)\n                  ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 62, in require_remote\n    raise RuntimeError(\n    ...<3 lines>...\n    ) from exc\nRuntimeError: No CoppeliaSim ZeroMQ API broker at 127.0.0.1:24021: timed out. The CoppeliaSim Edu build requires its GUI process; load the diagnostic scene there and enable the Remote API 2 server addon.\n"
+}

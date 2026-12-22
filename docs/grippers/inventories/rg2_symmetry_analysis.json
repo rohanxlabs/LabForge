@@ -1,0 +1,39 @@
+{
+  "source": "docs/grippers/inventories/rg2_functional_test.json plus docs/grippers/inventories/rg2_inventory.json",
+  "preservation": {
+    "original_model_modified": false,
+    "existing_functional_raw_measurements_modified": false,
+    "new_dynamic_motion_test_run": false,
+    "reason": "The recorded functional samples omit the RG2 root pose and touch-frame orientations at each time. A valid root-local reconstruction cannot be made from those samples, so the existing evidence is retained and recalculated only where supported."
+  },
+  "coordinate_frame": {
+    "base": "/RG2",
+    "reference_pose_in_asset_audit_scene": [-0.15, 0.025, 0.0044999998063, 0, 0, 0, 1],
+    "base_world_orientation": [0, 0, 0, 1],
+    "opening_axis": "RG2 local +X (world +X in asset audit baseline)",
+    "evidence": "RG2 root orientation is identity. Although touch relative orientations are rotated under their force-sensor parents, audited touch world quaternions are identity, so their local X dimensions project onto base X at the baseline. The old baseline width-axis selection is supported; dynamic orientations were not recorded."
+  },
+  "corresponding_contact_references": {
+    "left": "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftForceSensor/leftTouch",
+    "right": "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightForceSensor/rightTouch",
+    "status": "Hidden sensor/proxy shapes used by the existing test, not verified physical mesh contact patches."
+  },
+  "formula": {
+    "gap": "abs((right_touch_position - left_touch_position) dot base_local_X) - left_projected_half_extent - right_projected_half_extent",
+    "opposing_displacement_difference": "abs(left_delta_on_base_X + right_delta_on_base_X); valid only after subtracting the RG2 root translation and using sampled root-local poses",
+    "limitation": "Per-sample root pose and touch orientation are absent. Recorded projected gaps are retained as the existing world-X approximation, not certified root-local surface gaps."
+  },
+  "samples": [
+    {"state":"static_baseline","openCloseJoint_m":0.0,"recorded_world_x_gap_mm":47.1952,"left_world_x_m":0.0258477984,"right_world_x_m":-0.0258477973,"left_displacement_mm":null,"right_displacement_mm":null,"opposing_displacement_difference_mm":null,"orientation_difference_deg":0.0,"note":"Baseline proxies have matching world orientations at baseline; opposing inner faces arise from their placement on opposite sides; gap computed using their measured local X widths."},
+    {"state":"startup_after_5_closing_steps","openCloseJoint_m":-0.0243584283,"recorded_world_x_gap_mm":21.5876,"left_world_x_m":0.0149195468,"right_world_x_m":-0.0111684984,"left_displacement_mm":null,"right_displacement_mm":null,"opposing_displacement_difference_mm":null,"orientation_difference_deg":null,"note":"Absolute world positions show the assembly has translated relative to the audit baseline; base-relative displacement cannot be recovered."},
+    {"state":"opening_batch_1","openCloseJoint_m":0.0006427464,"recorded_world_x_gap_mm":69.0715,"left_world_x_m":0.0391024666,"right_world_x_m":-0.0344694366,"left_displacement_mm":null,"right_displacement_mm":null,"opposing_displacement_difference_mm":null,"orientation_difference_deg":null,"note":"One intermediate opening sample. Existing recorded incremental symmetry metric is 1.255 mm, but is not root-relative."},
+    {"state":"maximum_opening","openCloseJoint_m":0.053799991,"recorded_world_x_gap_mm":100.9858,"left_world_x_m":0.0579031924,"right_world_x_m":-0.0475830831,"left_displacement_mm":null,"right_displacement_mm":null,"opposing_displacement_difference_mm":null,"orientation_difference_deg":null,"note":"Existing reported 31.423 mm batch metric is not validated: its saved per-finger deltas do not reconcile with consecutive saved world positions. It cannot be attributed to linkage asymmetry from this record."},
+    {"state":"first_closing_batch","openCloseJoint_m":0.0121000959,"recorded_world_x_gap_mm":-3.8927,"left_world_x_m":0.218558848,"right_world_x_m":0.217951114,"left_displacement_mm":null,"right_displacement_mm":null,"opposing_displacement_difference_mm":null,"orientation_difference_deg":null,"note":"Large common assembly translation and proxy projected overlap. Existing batch symmetry value 406.628 mm is not meaningful as finger asymmetry without base pose."},
+    {"state":"lower_joint_bound_closing","openCloseJoint_m":-0.0479999500,"recorded_world_x_gap_mm":-3.4477,"left_world_x_m":0.2223731552,"right_world_x_m":0.2234258664,"left_displacement_mm":null,"right_displacement_mm":null,"opposing_displacement_difference_mm":null,"orientation_difference_deg":null,"note":"Common world X position has shifted by about 0.21 m relative to startup; projected proxy overlap remains."}
+  ],
+  "interpretation": {
+    "31_423_mm_asymmetry": "Unresolved measurement/configuration artifact. It is an incremental world-coordinate metric from one five-step batch, with no root pose/orientation and with a mismatch between saved point deltas and positions. It does not establish a mechanical asymmetry.",
+    "geometric_difference": "At audited baseline, left/right proxy dimensions differ by less than 0.001 mm on each axis and corresponding visible link1 dimensions are nearly equal. No meaningful nominal geometric asymmetry is evident.",
+    "linkage_or_control_asymmetry": "Not determined. Requires a base-fixed diagnostic copy that logs root-local touch poses and orientations at every step."
+  }
+}\n

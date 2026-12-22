@@ -1,5 +1,7 @@
 # CoppeliaSim compatibility and asset audit
 
+The UR5 model loaded in the read-only audit scene has been inventoried; see [the UR5 asset report](robot_asset_audit.md). The loaded RG2 candidate has also been inspected; see the [RG2 read-only engineering audit](grippers/rg2_asset_audit.md) and [robot/gripper interface comparison](grippers/gripper_comparison.md). These inspections do not select a final robot or gripper for LabForge.
+
 ## Installed version and API
 
 - **Product:** CoppeliaSim Edu
@@ -87,7 +89,7 @@ The following model files exist under `models\components\grippers`:
 | ROBOTIQ 85 | `models\components\grippers\ROBOTIQ 85.ttm` |
 | suction pad | `models\components\grippers\suction pad.ttm` |
 
-RG2, ROBOTIQ 85, Franka gripper, ABB YuMi gripper, and Baxter gripper are plausible parallel-gripper candidates by model name. Verify the finger mechanism, actuation/control interface, opening range, attachment geometry, and robot compatibility in the Model Browser; no gripper is selected.
+RG2, ROBOTIQ 85, Franka gripper, ABB YuMi gripper, and Baxter gripper are plausible parallel-gripper candidates by model name. The loaded RG2 candidate has received both a [read-only audit](grippers/rg2_asset_audit.md) and [functional characterization](grippers/rg2_functional_test.md). The other candidates still require inspection of their mechanism, control interface, opening range, and mounting geometry. No gripper is selected.
 
 ## Fixtures and example scenes
 
