@@ -41,6 +41,8 @@ This is simulator control, not a physical RG2 driver. The script’s simulator 2
 
 ## API verification
 
+The CLI reads `COPPELIASIM_HOST` and `COPPELIASIM_PORT` from process environment, then `.env`, then `.env.example`; the current project configuration resolves to `127.0.0.1:24020`. `--preflight` checks TCP, creates a Remote API v2 client, reports the active scene/state and required path presence, and cleans up without modifying the scene or starting simulation.
+
 The implementation uses APIs documented in the installed 4.11 sim-2 manual: `scene.loadModel`, `sceneObject.removeModel`, `sceneObject.getPose`, `object.setBoolProperty`, `scene.createObject`, `scene.save`, `scene.simulation.start/stop`, `joint.jointPosition`, and `sceneObject.checkCollision`. The signal write and synchronized stepping match the prior successful functional runner. No direct joint target API is used.
 
 ## Repeatability and acceptance

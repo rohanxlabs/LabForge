@@ -106,7 +106,7 @@ class RG2BoundedController:
             raise RG2ControllerError(f"openCloseJoint moved in the wrong direction during {label}")
         gap_after = float(sample["opening_gap_actual_mesh_projection_m"])
         if (opening and gap_after < before_gap - 1e-6) or (not opening and gap_after > before_gap + 1e-6):
-            raise RG2ControllerError(f"Measured proxy gap moved in the wrong direction during {label}")
+            raise RG2ControllerError(f"Measured mesh gap moved in the wrong direction during {label}")
         return sample
 
     def partial_snapshot(self) -> dict[str, Any]:
@@ -189,7 +189,7 @@ class RG2BoundedController:
                     batch.append(self._one_step(True, f"progressive-open-{count}"))
                 progressive.append({"requested_steps": count, "samples": batch})
             if progressive[-1]["samples"][-1]["opening_gap_actual_mesh_projection_m"] <= startup["opening_gap_actual_mesh_projection_m"]:
-                raise RG2ControllerError("Opening command did not increase the measured proxy gap")
+                raise RG2ControllerError("Opening command did not increase the measured mesh gap")
 
             open_samples, reached_open = self._move_to_joint_target(open_target, True, "open-to-safe-target")
             if not reached_open:
@@ -270,4 +270,4 @@ class RG2BoundedController:
                 self._signal(True)
                 self.scene.simulation.stop()
             except Exception:
-                pass\n
+                pass

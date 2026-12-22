@@ -1,8 +1,9 @@
 """Prepare and run the isolated RG2 controller diagnostic scene.
 
 Usage (after loading rg2_controller_diagnostic.ttt in the installed CoppeliaSim
-4.11 GUI with ZeroMQ Remote API 2 enabled on port 24021):
+4.11 GUI with ZeroMQ Remote API 2 enabled at the configured .env endpoint):
 
+    python -m src.gripper.rg2_diagnostics --preflight
     python -m src.gripper.rg2_diagnostics --prepare
     python -m src.gripper.rg2_diagnostics --run
 
@@ -17,7 +18,6 @@ import hashlib
 import json
 import os
 import socket
-import sys
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,7 +44,46 @@ INSTALLED_MODEL = Path(
 RESULTS_DIR = ROOT / "docs" / "grippers" / "inventories"
 FIXED_TIME_STEP_S = 0.005
 CYLINDER_NAME = "RG2_DiagnosticCylinder_16mm"
+BASE_WORLD_POSE_XYZW = [-0.15, 0.025, 0.0045, 0.0, 0.0, 0.0, 1.0]
+MEASUREMENT_FRAMES = {
+    "RG2_DiagBaseFrame": ("/RG2", [0.0, 0.0, 0.0]),
+    "RG2_DiagLeftContactFrame": (LEFT_LINK_PATH, [0.0, 0.0, 0.0]),
+    "RG2_DiagRightContactFrame": (RIGHT_LINK_PATH, [0.0, 0.0, 0.0]),
+    "RG2_DiagLeftTouchProxyFrame": (LEFT_TOUCH_PATH, [0.0, 0.0, 0.0]),
+    "RG2_DiagRightTouchProxyFrame": (RIGHT_TOUCH_PATH, [0.0, 0.0, 0.0]),
+    "RG2_DiagCentrelineFrame": ("/RG2", [0.0, 0.0, 0.0]),
+    "RG2_DiagOpeningAxisFrame": ("/RG2", [0.0, 0.0, 0.0]),
+}
 _ACTIVE_CONTROLLER: RG2BoundedController | None = None
+
+
+def configured_endpoint() -> tuple[str, int, str]:
+    """Resolve environment, .env, then project template settings in that order."""
+    values: dict[str, str] = {}
+    try:
+        from dotenv import dotenv_values
+        for path in (ROOT / ".env.example", ROOT / ".env"):
+            if path.is_file():
+                values.update({k: str(v) for k, v in dotenv_values(path).items() if v is not None})
+    except ImportError:
+        for path in (ROOT / ".env.example", ROOT / ".env"):
+            if path.is_file():
+                for line in path.read_text(encoding="utf-8-sig").splitlines():
+                    if "=" in line and not line.lstrip().startswith("#"):
+                        key, value = line.split("=", 1)
+                        values[key.strip()] = value.strip().strip("\"'")
+    host = os.getenv("COPPELIASIM_HOST", values.get("COPPELIASIM_HOST", "127.0.0.1")).strip()
+    port_text = os.getenv("COPPELIASIM_PORT", values.get("COPPELIASIM_PORT", "24020")).strip()
+    try:
+        port = int(port_text)
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid COPPELIASIM_PORT configuration: {port_text!r}") from exc
+    if not host or not 1 <= port <= 65535:
+        raise RuntimeError(f"Invalid CoppeliaSim endpoint configuration: {host!r}:{port}")
+    source = "environment" if os.getenv("COPPELIASIM_HOST") or os.getenv("COPPELIASIM_PORT") else (
+        ".env" if (ROOT / ".env").is_file() else ".env.example"
+    )
+    return host, port, source
 
 
 def sha256(path: Path) -> str:
@@ -62,8 +101,7 @@ def require_remote(host: str, port: int) -> tuple[Any, Any]:
     except OSError as exc:
         raise RuntimeError(
             f"No CoppeliaSim ZeroMQ API broker at {host}:{port}: {exc}. "
-            "The CoppeliaSim Edu build requires its GUI process; load the "
-            "diagnostic scene there and enable the Remote API 2 server addon."
+            "The CoppeliaSim GUI must have the Remote API 2 server addon enabled."
         ) from exc
     try:
         import sim
@@ -81,6 +119,97 @@ def assert_scene(sim: Any) -> None:
         raise RuntimeError(f"Wrong active scene: {scene_path!r}; expected {SCENE_PATH.name}")
     if int(sim.scene.simulation.state) != 0:
         raise RuntimeError("Diagnostic scene must be stopped before preparation or a run")
+
+
+def required_path_snapshot(scene: Any, paths: list[str]) -> dict[str, Any]:
+    present: dict[str, Any] = {}
+    missing: list[str] = []
+    for path in paths:
+        try:
+            obj = scene.getObject(path)
+            present[path] = {
+                "handle": int(obj.handle),
+                "expected_type": (
+                    "joint" if path in (OPEN_JOINT_PATH, CENTER_JOINT_PATH) else
+                    "scriptObject" if path == "/RG2/Script" else
+                    "dummy" if path.startswith("/RG2_Diag") else
+                    "shape"
+                ),
+                "name": path.rsplit("/", 1)[-1],
+            }
+        except Exception:
+            missing.append(path)
+    return {"present": present, "missing": missing, "all_present": not missing}
+
+
+def preflight(sim: Any, host: str, port: int, config_source: str) -> dict[str, Any]:
+    state = int(sim.scene.simulation.state)
+    core_paths = [
+        "/RG2", "/RG2/Script", LEFT_TOUCH_PATH, RIGHT_TOUCH_PATH,
+        LEFT_LINK_PATH, RIGHT_LINK_PATH, OPEN_JOINT_PATH, CENTER_JOINT_PATH,
+    ]
+    core = required_path_snapshot(sim.scene, core_paths)
+    frame_paths = [f"/{name}" for name in MEASUREMENT_FRAMES]
+    extension = required_path_snapshot(
+        sim.scene, ["/" + CYLINDER_NAME, *frame_paths]
+    )
+    active_scene = str(sim.scene.path)
+    return {
+        "mode": "read-only-preflight",
+        "connection_succeeded": True,
+        "host": host,
+        "port": port,
+        "endpoint_config_source": config_source,
+        "simulator_version": "CoppeliaSim Edu 4.11 (configured installation)",
+        "active_scene": active_scene,
+        "diagnostic_scene_loaded": SCENE_PATH.name.lower() in active_scene.lower(),
+        "simulation_state": state,
+        "simulation_stopped": state == 0,
+        "core_required_objects": core,
+        "prepared_scene_objects": extension,
+        "preflight_passed": state == 0 and core["all_present"] and SCENE_PATH.name.lower() in active_scene.lower(),
+        "scene_modified": False,
+        "simulation_started": False,
+        "gripper_moved": False,
+    }
+
+
+def _load_tube_config() -> dict[str, float]:
+    import yaml
+    config = yaml.safe_load((ROOT / "config" / "test_tube.yaml").read_text(encoding="utf-8"))
+    tube = config["test_tube"]
+    diameter = float(tube["outer_diameter"])
+    length = float(tube["length"])
+    if abs(diameter - 0.016) > 1e-9:
+        raise RuntimeError(f"Configured test-tube diameter is {diameter} m, expected 0.016 m")
+    if length <= 0:
+        raise RuntimeError("Configured test-tube length must be positive")
+    return {"diameter_m": diameter, "length_m": length}
+
+
+def _ensure_measurement_frames(sim: Any) -> list[dict[str, Any]]:
+    result = []
+    for name, (parent_path, local_position) in MEASUREMENT_FRAMES.items():
+        path = "/" + name
+        try:
+            frame = sim.scene.getObject(path)
+            created = False
+        except Exception:
+            frame = sim.scene.createObject({"type": "dummy", "name": name, "size": 0.003})
+            created = True
+        parent = sim.scene.getObject(parent_path)
+        frame.parent = parent.handle
+        frame.position = local_position
+        frame.quaternion = [0.0, 0.0, 0.0, 1.0]
+        frame.name = name
+        result.append({
+            "path": path,
+            "parent_path": parent_path,
+            "local_position_m": list(local_position),
+            "local_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+            "created": created,
+        })
+    return result
 
 
 def verify_model_copy_in_runtime(sim: Any) -> dict[str, Any]:
@@ -114,12 +243,12 @@ def verify_model_copy_in_runtime(sim: Any) -> dict[str, Any]:
 def prepare_scene(sim: Any) -> dict[str, Any]:
     assert_scene(sim)
     model_verification = verify_model_copy_in_runtime(sim)
+    tube_config = _load_tube_config()
 
     embedded_base = sim.scene.getObject("/RG2")
-    starting_base_pose = list(embedded_base.getPose())
     embedded_base.removeModel()
     base, load_info = sim.scene.loadModel(str(MODEL_COPY))
-    base.setPose(starting_base_pose)
+    base.setPose(BASE_WORLD_POSE_XYZW)
     if not bool(base.modelBase):
         raise RuntimeError("Loaded LabForge model copy did not retain modelBase=true")
     script_object = sim.scene.getObject("/RG2/Script")
@@ -147,7 +276,11 @@ def prepare_scene(sim: Any) -> dict[str, Any]:
             {
                 "type": "shape",
                 "name": CYLINDER_NAME,
-                "cylinder": {"radius": 0.008, "length": 0.060, "open": False},
+                "cylinder": {
+                    "radius": tube_config["diameter_m"] / 2.0,
+                    "length": tube_config["length_m"],
+                    "open": False,
+                },
                 "dynamics.dynamic": False,
                 "collidable": True,
                 "visible": True,
@@ -159,8 +292,10 @@ def prepare_scene(sim: Any) -> dict[str, Any]:
     cylinder.visible = True
     cylinder.setPose([0.0, 0.30, 0.0, 0.0, 0.0, 0.0, 1.0], {"relativeToObject": base.handle})
     dims = [float(x) for x in cylinder.dimension]
-    if abs(max(dims[:2]) - 0.016) > 0.001:
+    if abs(max(dims[:2]) - tube_config["diameter_m"]) > 0.001:
         raise RuntimeError(f"Diagnostic reference cylinder is not 16 mm: dimensions {dims}")
+
+    frames = _ensure_measurement_frames(sim)
 
     frame_definitions = {
         "base_frame": {"object": "/RG2", "pose": "object origin, quaternion from sampled pose"},
@@ -173,6 +308,17 @@ def prepare_scene(sim: Any) -> dict[str, Any]:
         "frame_storage": "calculated from touch object poses/dimensions in rg2_measurements; base pose is recorded with every sample",
     }
     sim.scene.save(str(SCENE_PATH))
+    state_after = int(sim.scene.simulation.state)
+    if state_after != 0:
+        raise RuntimeError(f"Simulation state changed during preparation: {state_after}")
+    required = [
+        "/RG2", "/RG2/Script", LEFT_TOUCH_PATH, RIGHT_TOUCH_PATH,
+        LEFT_LINK_PATH, RIGHT_LINK_PATH, OPEN_JOINT_PATH, CENTER_JOINT_PATH,
+        "/" + CYLINDER_NAME, *[f"/{name}" for name in MEASUREMENT_FRAMES],
+    ]
+    object_checks = required_path_snapshot(sim.scene, required)
+    if not object_checks["all_present"]:
+        raise RuntimeError(f"Prepared scene is missing required objects: {object_checks['missing']}")
     return {
         "scene_path": str(SCENE_PATH),
         "active_model_path": str(MODEL_COPY),
@@ -189,9 +335,13 @@ def prepare_scene(sim: Any) -> dict[str, Any]:
         "cylinder_path": "/" + CYLINDER_NAME,
         "cylinder_dimensions_m": dims,
         "cylinder_created": cylinder_created,
+        "cylinder_configuration": tube_config,
+        "measurement_frames": frames,
+        "required_object_checks": object_checks,
         "frame_definitions": frame_definitions,
         "model_copy": model_verification,
         "scene_saved": True,
+        "simulation_stopped_after_preparation": state_after == 0,
     }
 
 
@@ -266,12 +416,14 @@ def result_path() -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configured_host, configured_port, config_source = configured_endpoint()
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--run", action="store_true")
-    parser.add_argument("--host", default=os.getenv("COPPELIASIM_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=24021)
+    parser.add_argument("--host", default=configured_host)
+    parser.add_argument("--port", type=int, default=configured_port)
     parser.add_argument("--cycles", type=int, default=10)
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535 or args.cycles < 1:
@@ -279,18 +431,23 @@ def main(argv: list[str] | None = None) -> int:
 
     payload: dict[str, Any] = {
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
-        "mode": "prepare" if args.prepare else "run",
+        "mode": "read-only-preflight" if args.preflight else "prepare" if args.prepare else "run",
         "host": args.host,
         "port": args.port,
+        "endpoint_config_source": config_source,
         "cycles_requested": args.cycles,
         "status": "failed",
         "warnings": [],
     }
     remote = None
     sim = None
+    remote_disconnected_cleanly = False
     try:
         sim, remote = require_remote(args.host, args.port)
-        if args.prepare:
+        if args.preflight:
+            payload["preflight"] = preflight(sim, args.host, args.port, config_source)
+            payload["status"] = "preflight_passed" if payload["preflight"]["preflight_passed"] else "connected_checks_failed"
+        elif args.prepare:
             payload["preparation"] = prepare_scene(sim)
             payload["status"] = "prepared"
         else:
@@ -315,14 +472,17 @@ def main(argv: list[str] | None = None) -> int:
         if remote is not None:
             try:
                 remote.cleanup()
+                remote_disconnected_cleanly = True
             except Exception as exc:
                 payload.setdefault("cleanup_errors", []).append(f"remote cleanup: {exc}")
 
+    if remote is not None:
+        payload["remote_disconnected_cleanly"] = remote_disconnected_cleanly
     out = result_path()
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"RG2 diagnostic {payload['status']}; result: {out}")
-    return 0 if payload["status"] in {"prepared", "completed"} else 1
+    return 0 if payload["status"] in {"preflight_passed", "prepared", "completed"} else 1
 
 
 if __name__ == "__main__":

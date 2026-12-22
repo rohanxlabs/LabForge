@@ -1,0 +1,87 @@
+{
+  "created_at_utc": "2026-12-22T19:03:52.225503+00:00",
+  "mode": "read-only-preflight",
+  "host": "127.0.0.1",
+  "port": 24020,
+  "endpoint_config_source": ".env.example",
+  "cycles_requested": 10,
+  "status": "connected_checks_failed",
+  "warnings": [],
+  "preflight": {
+    "mode": "read-only-preflight",
+    "connection_succeeded": true,
+    "host": "127.0.0.1",
+    "port": 24020,
+    "endpoint_config_source": ".env.example",
+    "simulator_version": "CoppeliaSim Edu 4.11 (configured installation)",
+    "active_scene": "E:/Projects/LabForge/simulation/scenes/gripper_asset_audit.ttt",
+    "diagnostic_scene_loaded": false,
+    "simulation_state": 0,
+    "simulation_stopped": true,
+    "core_required_objects": {
+      "present": {
+        "/RG2": {
+          "handle": 15,
+          "expected_type": "shape",
+          "name": "RG2"
+        },
+        "/RG2/Script": {
+          "handle": 16,
+          "expected_type": "scriptObject",
+          "name": "Script"
+        },
+        "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftForceSensor/leftTouch": {
+          "handle": 23,
+          "expected_type": "shape",
+          "name": "leftTouch"
+        },
+        "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightForceSensor/rightTouch": {
+          "handle": 33,
+          "expected_type": "shape",
+          "name": "rightTouch"
+        },
+        "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible": {
+          "handle": 21,
+          "expected_type": "shape",
+          "name": "leftLink1_visible"
+        },
+        "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible": {
+          "handle": 31,
+          "expected_type": "shape",
+          "name": "rightLink1_visible"
+        },
+        "/RG2/rightJoint/rightLink/rightJoint/rightLink/openCloseJoint": {
+          "handle": 35,
+          "expected_type": "joint",
+          "name": "openCloseJoint"
+        },
+        "/RG2/prismJoint/centerAuxMass/centerJoint": {
+          "handle": 56,
+          "expected_type": "joint",
+          "name": "centerJoint"
+        }
+      },
+      "missing": [],
+      "all_present": true
+    },
+    "prepared_scene_objects": {
+      "present": {},
+      "missing": [
+        "/RG2_DiagnosticCylinder_16mm",
+        "/RG2_DiagBaseFrame",
+        "/RG2_DiagLeftContactFrame",
+        "/RG2_DiagRightContactFrame",
+        "/RG2_DiagLeftTouchProxyFrame",
+        "/RG2_DiagRightTouchProxyFrame",
+        "/RG2_DiagCentrelineFrame",
+        "/RG2_DiagOpeningAxisFrame"
+      ],
+      "all_present": false
+    },
+    "preflight_passed": false,
+    "scene_modified": false,
+    "simulation_started": false,
+    "gripper_moved": false
+  },
+  "remote_disconnected_cleanly": true
+}

@@ -1,7 +1,7 @@
 """Base-frame RG2 measurements for CoppeliaSim Remote API v2.
 
-The contact reference is explicitly a point on each hidden touch proxy's inner
-X face. It is not represented as a validated physical pad contact patch.
+Visible finger mesh closest points define the current contact references. Hidden
+touch-proxy frames are sampled separately for comparison.
 """
 
 from __future__ import annotations
