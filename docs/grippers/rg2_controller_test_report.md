@@ -2,30 +2,44 @@
 
 ## Status
 
-**Remote API connection succeeded; scene preparation is waiting for the diagnostic scene to be loaded in the GUI.** The read-only preflight connected to `127.0.0.1:24020`, the endpoint resolved from the project configuration. The active scene is `simulation/scenes/gripper_asset_audit.ttt`, and its simulation is stopped. This is an original audit scene, so preparation was not run. No scene save, model replacement, simulation start, or gripper movement occurred.
+**One bounded live open/close cycle completed in CoppeliaSim Edu 4.11.** The diagnostic scene was prepared and saved after the required objects and a measurement sample passed validation. The simulation stopped cleanly after the run.
 
-## Created artifacts
+This validates the Remote API connection, scene preparation, bounds handling, measurement path, controller startup, bounded motion, and cleanup. It does **not** establish a calibrated 16 mm jaw opening, repeatability, tube contact, grasp reliability, or compatibility with the UR5.
 
-- `simulation/models/grippers/RG2_LabForge.ttm`: byte-identical copy of installed RG2 asset; SHA-256 matches installed source.
-- `simulation/scenes/rg2_controller_diagnostic.ttt`: independent file copy of the functional test scene. It still contains the copied scene’s embedded RG2 instance; the preparation routine will replace it with `RG2_LabForge.ttm` and fix its base, but that routine has not reached the simulator API.
-- `src/gripper/rg2_controller.py`: bounded signal-based controller. It has not been run against CoppeliaSim.
-- `src/gripper/rg2_measurements.py`: base-relative proxy contact measurements and collision-pair snapshots.
-- `src/gripper/rg2_diagnostics.py`: scene preparation, runtime model-copy verification, guarded run, and unique result-file output.
-- `docs/grippers/inventories/rg2_controller_results_20261222T190402265918Z.json`: read-only preflight. API connection succeeded and disconnected cleanly; core RG2 objects were found in the audit scene; diagnostic scene mismatch and missing preparation objects were reported.
-- `docs/grippers/inventories/rg2_controller_results.json`: preserved earlier unsuccessful connection attempt on port 24021.
+## Successful one-cycle result
 
-## Validation evidence
+The run used `127.0.0.1:24020` and requested one cycle.
 
-The model-copy source and destination are each 573,812 bytes and have the same SHA-256 reported in the asset audit. The copied scene and source functional scene were initially byte-identical. `src/validate_config.py` passes, the three Python modules compile, and the preflight result JSON parses successfully.
+| Measurement | Result |
+| --- | ---: |
+| Open-state mesh gap | `100.76 mm` |
+| Final close-step mesh gap | `26.37 mm` |
+| Minimum mesh gap through reopening | `21.37 mm` |
+| Reference threshold | `16 mm` |
+| Stayed above reference through reversal | Yes |
+| Maximum left/right displacement difference | `2.68 mm` |
+| Completed cycles | `1` |
+| Remote API cleanup | Clean |
 
-The connection, active-scene path, stopped state, core RG2 path checks, and absence of prepared diagnostic objects were reported by the preflight. The following preparation checks remain **not run**: loading the diagnostic scene in the GUI; fixing its root pose/static state; runtime loading the model copy; setting the configured 5 ms step; reading the embedded script source; adding the configured 16 mm cylinder and named reference frames; saving the prepared scene; and rechecking all paths. Motion, collision measurements, and the 10 repeatability cycles were not run. No cycle count, gap, or symmetry result is invented.
+The controller uses an 8 mm early-stop margin because live synchronized steps produced larger than expected gap changes. The resulting cycle stayed above 16 mm, but stopped well above the reference and therefore does not calibrate the jaw to 16 mm. The measured asymmetry also needs investigation before increasing the cycle count.
 
-## Control and risk interpretation
+## Preparation and implementation findings
 
-The implemented supervisor intentionally leaves the supplied Lua script as the sole writer of `openCloseJoint` and `centerJoint`, and checks that the live modes remain dynamic/velocity and dynamic/custom. It uses the previously characterized `RG2_open` scene signal and synchronized stepping. The model root static property is applied only by the diagnostic preparation routine, which was not run because the active scene did not match the diagnostic scene.
+- `joint.bounds` is a two-element finite lower/upper pair. The measurement system and controller now validate that format.
+- The installed Python client returns `sim.Pose` objects from `getPose()`; the measurement conversion now handles them.
+- Prepared measurement frames are parented under their corresponding scene objects and resolved at those paths.
+- Preflight checks expected object capabilities and the diagnostic scene path.
+- Preparation validates object paths/types and takes a measurement sample before saving the scene.
+- The measured opening projection is `left face - right face` along RG2 base-local +X for the installed hierarchy.
+- CoppeliaSim parent references may be `sim.Object` wrappers; collision snapshots now record their handles.
+- The supplied Lua controller remains the sole writer of the RG2 joints. The Python supervisor sets the existing open/close signal and verifies the measured motion.
 
-Because no live scene validation took place, the 16 mm tube suitability remains geometric only, and the earlier collision classification remains probable sensor-proxy overlap. No physics-based grasp, glass tube test, or UR5 assembly was performed.
+## Evidence and scope
 
-## Recommendation
+The machine-readable run records are in `docs/grippers/inventories/rg2_controller_results_20261223T*.json`. They preserve the preflight, preparation, exploratory failures, and final successful cycle. `simulation/scenes/rg2_controller_diagnostic.ttt` contains the prepared diagnostic scene; the original RG2 model copy was not modified.
 
-RG2 should **not progress to mechanical integration with the UR5 yet**. The Remote API is connected, but the GUI must load `simulation/scenes/rg2_controller_diagnostic.ttt` and keep it stopped before running `python -m src.gripper.rg2_diagnostics --prepare`; this will use the configured `127.0.0.1:24020` endpoint. This milestone stops after preparation, so do not use `--run` yet. After preparation is confirmed, the separate motion-validation step can be scheduled. Independently, mounting remains unresolved: the prior audit found no matching assembly-dummy pair, so a measured adapter/flange design is still required.
+The reference cylinder remains away from the finger envelope. This run is a bounded motion diagnostic, not a tube grasp. A one-cycle pass is not a repeatability result.
+
+## Next work
+
+Investigate the observed step-size variation and 2.68 mm maximum displacement difference. Improve stopping resolution and measurement confidence, then repeat one cycle and confirm the minimum gap remains above the 16 mm reference through reversal. Only after this is repeatable should testing expand to multiple cycles or a physical contact/grasp scenario.

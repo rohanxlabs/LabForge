@@ -7,7 +7,7 @@ touch-proxy frames are sampled separately for comparison.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from math import acos, degrees, sqrt
+from math import acos, degrees, isfinite, sqrt
 from typing import Any
 
 
@@ -22,6 +22,9 @@ OPENING_AXIS_BASE = (1.0, 0.0, 0.0)
 
 
 def _flatten(value: Any) -> list[float]:
+    # CoppeliaSim Python client 4.11 returns sim.Pose objects from getPose().
+    if hasattr(value, "getdata") and callable(value.getdata):
+        value = value.getdata()
     if hasattr(value, "tolist"):
         value = value.tolist()
     if isinstance(value, (list, tuple)):
@@ -36,6 +39,19 @@ def _vec3(value: Any) -> list[float]:
     flattened = _flatten(value)
     if len(flattened) != 3:
         raise ValueError(f"Expected vector3, received {len(flattened)} values")
+    return flattened
+
+
+def _bounds2(value: Any) -> list[float]:
+    """Read CoppeliaSim joint.bounds as finite [lower, upper] values."""
+    flattened = _flatten(value)
+    if len(flattened) != 2:
+        raise ValueError(f"Expected joint bounds [lower, upper], received {len(flattened)} values")
+    if not all(isfinite(bound) for bound in flattened):
+        raise ValueError(f"Joint bounds must be finite, received {flattened}")
+    lower, upper = flattened
+    if lower >= upper:
+        raise ValueError(f"Joint lower bound must be less than upper bound, received {flattened}")
     return flattened
 
 
@@ -138,7 +154,9 @@ class RG2MeasurementSystem:
         left_proxy_face = _surface_point(left_base, left_dim[0], -1.0)
         right_proxy_face = _surface_point(right_base, right_dim[0], +1.0)
         opening_axis = [1.0, 0.0, 0.0]  # RG2 base-local definition, not world X.
-        gap = _dot([right_face[i] - left_face[i] for i in range(3)], opening_axis)
+        # The installed RG2 hierarchy places the left finger on base-local +X
+        # and the right finger on -X, so the opening vector is left minus right.
+        gap = _dot([left_face[i] - right_face[i] for i in range(3)], opening_axis)
 
         if self._initial_left_x is None:
             self._initial_left_x = left_face[0]
@@ -188,13 +206,13 @@ class RG2MeasurementSystem:
             },
             "joints": {
                 "openCloseJoint_position_m": float(self.open_joint.jointPosition),
-                "openCloseJoint_bounds_m": _vec3(self.open_joint.bounds),
+                "openCloseJoint_bounds_m": _bounds2(self.open_joint.bounds),
                 "centerJoint_position_m": float(self.center_joint.jointPosition),
             },
             "opening_axis_base": list(OPENING_AXIS_BASE),
             "opening_gap_actual_mesh_projection_m": gap,
             "touch_proxy_face_projection_m": _dot(
-                [right_proxy_face[i] - left_proxy_face[i] for i in range(3)], opening_axis
+                [left_proxy_face[i] - right_proxy_face[i] for i in range(3)], opening_axis
             ),
             "left_outward_displacement_m": left_outward,
             "right_outward_displacement_m": right_outward,
@@ -220,6 +238,6 @@ def collision_pair_snapshot(scene: Any, first_path: str, second_path: str) -> di
         "second_visible": bool(second.visible),
         "first_collidable": bool(first.collidable),
         "second_collidable": bool(second.collidable),
-        "first_parent": int(first.parent),
-        "second_parent": int(second.parent),
+        "first_parent": int(first.parent.handle if hasattr(first.parent, "handle") else first.parent),
+        "second_parent": int(second.parent.handle if hasattr(second.parent, "handle") else second.parent),
     }

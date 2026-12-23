@@ -1,0 +1,332 @@
+{
+  "created_at_utc": "2026-12-23T12:28:27.819298+00:00",
+  "mode": "run",
+  "host": "127.0.0.1",
+  "port": 24020,
+  "endpoint_config_source": ".env.example",
+  "cycles_requested": 1,
+  "status": "failed",
+  "warnings": [],
+  "error": "int() argument must be a string, a bytes-like object or a real number, not 'Object'",
+  "traceback": "Traceback (most recent call last):\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 500, in main\n    payload.update(run_diagnostics(sim, args.cycles))\n                   ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 427, in run_diagnostics\n    run_result = controller.start()\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_controller.py\", line 180, in start\n    startup = self._one_step(True, \"startup-open-step\")\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_controller.py\", line 100, in _one_step\n    sample[\"collision_check\"] = self._check_collision_state()\n                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_controller.py\", line 73, in _check_collision_state\n    left = collision_pair_snapshot(self.scene, LEFT_TOUCH_PATH, LEFT_LINK_PATH)\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_measurements.py\", line 239, in collision_pair_snapshot\n    \"first_parent\": int(first.parent),\n                    ~~~^^^^^^^^^^^^^^\nTypeError: int() argument must be a string, a bytes-like object or a real number, not 'Object'\n",
+  "partial_controller_data": {
+    "simulation_steps_commanded": 1,
+    "pre_run_sample": {
+      "timestamp_utc": "2026-12-23T12:28:40.444353+00:00",
+      "simulation_time_s": 0.0,
+      "label": "pre-run",
+      "base": {
+        "world_pose_xyzw": [
+          -0.15,
+          0.025,
+          0.0045,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "left_contact_frame": {
+        "frame_definition": "closest actual mesh point on leftLink1_visible to rightLink1_visible; orientation is leftLink1_visible frame",
+        "base_relative_pose_xyzw": [
+          0.03260141321113018,
+          3.071473963525001e-06,
+          0.17284989641649243,
+          0.9922342896461487,
+          0.0002067603636533022,
+          0.12438270449638367,
+          -2.964695704577025e-05
+        ],
+        "world_pose_xyzw": [
+          -0.11739858678886982,
+          0.025003071473963526,
+          0.17734989641649243,
+          0.9922342896461487,
+          0.0002067603636533022,
+          0.12438270449638367,
+          -2.964695704577025e-05
+        ],
+        "surface_point_base_m": [
+          0.023597715490070087,
+          0.00999998046017396,
+          0.19188002599958393
+        ],
+        "surface_point_world_m": [
+          -0.1264022845099299,
+          0.03499998046017396,
+          0.19638002599958393
+        ],
+        "touch_proxy_base_pose_xyzw": [
+          0.02584779839668294,
+          1.1346299356659872e-07,
+          0.18712914374589296,
+          -1.204263000431638e-08,
+          -2.555728961795012e-08,
+          6.886648803300366e-12,
+          1.0
+        ],
+        "touch_proxy_world_pose_xyzw": [
+          -0.12415220160331705,
+          0.025000113462993568,
+          0.19162914374589296,
+          -1.204263000431638e-08,
+          -2.555728961795012e-08,
+          6.886648803300366e-12,
+          1.0
+        ],
+        "touch_proxy_dimensions_local_m": [
+          0.0045004163052727916,
+          0.020004173775357327,
+          0.029501768890659273
+        ]
+      },
+      "right_contact_frame": {
+        "frame_definition": "closest actual mesh point on rightLink1_visible to leftLink1_visible; orientation is rightLink1_visible frame",
+        "base_relative_pose_xyzw": [
+          -0.032601402885464315,
+          3.099347018867965e-06,
+          0.1728499065520446,
+          0.12438090145587921,
+          -2.9117234589648433e-05,
+          0.9922345280647278,
+          0.00020725280046463013
+        ],
+        "world_pose_xyzw": [
+          -0.1826014028854643,
+          0.02500309934701887,
+          0.1773499065520446,
+          0.12438090145587921,
+          -2.9117234589648433e-05,
+          0.9922345280647278,
+          0.00020725280046463013
+        ],
+        "surface_point_base_m": [
+          -0.0235977713889311,
+          0.009999970317880635,
+          0.191879990596777
+        ],
+        "surface_point_world_m": [
+          -0.1735977713889311,
+          0.03499997031788064,
+          0.196379990596777
+        ],
+        "touch_proxy_base_pose_xyzw": [
+          -0.025847797293957114,
+          1.491669454831146e-07,
+          0.18712914231450792,
+          7.015459827647286e-12,
+          1.0401436156826094e-08,
+          -2.581418585834161e-12,
+          1.0
+        ],
+        "touch_proxy_world_pose_xyzw": [
+          -0.1758477972939571,
+          0.025000149166945485,
+          0.19162914231450792,
+          7.015459827647286e-12,
+          1.0401436156826094e-08,
+          -2.581418585834161e-12,
+          1.0
+        ],
+        "touch_proxy_dimensions_local_m": [
+          0.004500457541200133,
+          0.020004067609707236,
+          0.029501803925238653
+        ]
+      },
+      "mesh_distance_query": {
+        "left_shape": "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible",
+        "right_shape": "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible",
+        "minimum_euclidean_distance_m": 0.04719548687901556,
+        "returned_handles": [
+          412,
+          422
+        ],
+        "opening_gap_projection_uses_actual_mesh_points": true
+      },
+      "joints": {
+        "openCloseJoint_position_m": 0.0,
+        "openCloseJoint_bounds_m": [
+          -0.04800000041723251,
+          0.05380000174045563
+        ],
+        "centerJoint_position_m": 0.0
+      },
+      "opening_axis_base": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "opening_gap_actual_mesh_projection_m": -0.047195486879001186,
+      "touch_proxy_face_projection_m": -0.0471951587674036,
+      "left_outward_displacement_m": 0.0,
+      "right_outward_displacement_m": -0.0,
+      "opposing_displacement_difference_m": 0.0,
+      "surface_shape_orientation_difference_deg": 151.4197737254028,
+      "local_x_inward_normal_opposition_error_deg": 151.4197321649176,
+      "contact_reference_limit": "Closest points come from visible link1 mesh distance, but exact local surface normals are not returned by checkDistance; local X is a frame approximation."
+    },
+    "samples": [
+      {
+        "timestamp_utc": "2026-12-23T12:28:49.019722+00:00",
+        "simulation_time_s": 0.005,
+        "label": "startup-open-step",
+        "base": {
+          "world_pose_xyzw": [
+            -0.15,
+            0.025,
+            0.0045,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "left_contact_frame": {
+          "frame_definition": "closest actual mesh point on leftLink1_visible to rightLink1_visible; orientation is leftLink1_visible frame",
+          "base_relative_pose_xyzw": [
+            0.032832586578950884,
+            3.069670971758698e-06,
+            0.1727608832922929,
+            0.9922894239425659,
+            0.00020675250561907887,
+            0.12394203245639801,
+            -2.9764618375338614e-05
+          ],
+          "world_pose_xyzw": [
+            -0.11716741342104911,
+            0.02500306967097176,
+            0.1772608832922929,
+            0.9922894239425659,
+            0.00020675250561907887,
+            0.12394203245639801,
+            -2.9764618375338614e-05
+          ],
+          "surface_point_base_m": [
+            0.023828842755837826,
+            0.008993104117458649,
+            0.17257188214677388
+          ],
+          "surface_point_world_m": [
+            -0.12617115724416217,
+            0.03399310411745865,
+            0.17707188214677388
+          ],
+          "touch_proxy_base_pose_xyzw": [
+            0.02584779839668294,
+            1.1346299356659872e-07,
+            0.18712914374589296,
+            -1.204263000431638e-08,
+            -2.555728961795012e-08,
+            6.886648803300366e-12,
+            1.0
+          ],
+          "touch_proxy_world_pose_xyzw": [
+            -0.12415220160331705,
+            0.025000113462993568,
+            0.19162914374589296,
+            -1.204263000431638e-08,
+            -2.555728961795012e-08,
+            6.886648803300366e-12,
+            1.0
+          ],
+          "touch_proxy_dimensions_local_m": [
+            0.0045004163052727916,
+            0.020004173775357327,
+            0.029501768890659273
+          ]
+        },
+        "right_contact_frame": {
+          "frame_definition": "closest actual mesh point on rightLink1_visible to leftLink1_visible; orientation is rightLink1_visible frame",
+          "base_relative_pose_xyzw": [
+            -0.032619812579852664,
+            3.0973408221418586e-06,
+            0.17281786337075133,
+            -0.12480705231428146,
+            2.9049475415376946e-05,
+            -0.9921810030937195,
+            -0.00020725344074890018
+          ],
+          "world_pose_xyzw": [
+            -0.18261981257985266,
+            0.025003097340822143,
+            0.17731786337075134,
+            -0.12480705231428146,
+            2.9049475415376946e-05,
+            -0.9921810030937195,
+            -0.00020725344074890018
+          ],
+          "surface_point_base_m": [
+            -0.02361636562448563,
+            0.008999976909005572,
+            0.1726082090297512
+          ],
+          "surface_point_world_m": [
+            -0.17361636562448562,
+            0.03399997690900557,
+            0.1771082090297512
+          ],
+          "touch_proxy_base_pose_xyzw": [
+            -0.02585398892377963,
+            1.4730468934215368e-07,
+            0.1870912990273537,
+            2.496651774208658e-08,
+            0.00042943187872879207,
+            1.0726766141999633e-08,
+            0.9999998807907104
+          ],
+          "touch_proxy_world_pose_xyzw": [
+            -0.1758477972939571,
+            0.025000149166945485,
+            0.19162914231450792,
+            7.015459827647286e-12,
+            1.0401436156826094e-08,
+            -2.581418585834161e-12,
+            1.0
+          ],
+          "touch_proxy_dimensions_local_m": [
+            0.004500457541200133,
+            0.020004067609707236,
+            0.029501803925238653
+          ]
+        },
+        "mesh_distance_query": {
+          "left_shape": "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible",
+          "right_shape": "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible",
+          "minimum_euclidean_distance_m": 0.04744522278512353,
+          "returned_handles": [
+            412,
+            422
+          ],
+          "opening_gap_projection_uses_actual_mesh_points": true
+        },
+        "joints": {
+          "openCloseJoint_position_m": 0.00025002903171814084,
+          "openCloseJoint_bounds_m": [
+            -0.04800000041723251,
+            0.05380000174045563
+          ],
+          "centerJoint_position_m": -1.5304287037110065e-06
+        },
+        "opening_axis_base": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "opening_gap_actual_mesh_projection_m": -0.047445208380323456,
+        "touch_proxy_face_projection_m": -0.04720135122716331,
+        "left_outward_displacement_m": 0.0002311272657677388,
+        "right_outward_displacement_m": 1.859423555453099e-05,
+        "opposing_displacement_difference_m": 0.0002125330302132078,
+        "surface_shape_orientation_difference_deg": 151.42144831078394,
+        "local_x_inward_normal_opposition_error_deg": 151.42140604638112,
+        "contact_reference_limit": "Closest points come from visible link1 mesh distance, but exact local surface normals are not returned by checkDistance; local X is a frame approximation."
+      }
+    ],
+    "completed_cycle_summaries": [],
+    "collision_observations": [],
+    "minimum_measured_mesh_gap_m": -0.047445208380323456,
+    "maximum_measured_mesh_gap_m": -0.047445208380323456
+  },
+  "remote_disconnected_cleanly": true
+}

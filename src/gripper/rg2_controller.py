@@ -10,7 +10,7 @@ from __future__ import annotations
 from statistics import mean, pstdev
 from typing import Any
 
-from .rg2_measurements import RG2MeasurementSystem, collision_pair_snapshot
+from .rg2_measurements import RG2MeasurementSystem, _bounds2, collision_pair_snapshot
 
 
 LEFT_TOUCH_PATH = "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftForceSensor/leftTouch"
@@ -18,6 +18,7 @@ RIGHT_TOUCH_PATH = "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightForceSen
 LEFT_LINK_PATH = "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible"
 RIGHT_LINK_PATH = "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible"
 TARGET_GAP_M = 0.016
+CLOSE_REVERSAL_MARGIN_M = 0.008
 
 
 class RG2ControllerError(RuntimeError):
@@ -86,7 +87,9 @@ class RG2BoundedController:
             raise RG2ControllerError(f"Unexpected collision query result: {unexpected}")
         return {"left_pair": left, "right_pair": right, "unexpected": unexpected}
 
-    def _one_step(self, opening: bool, label: str) -> dict[str, Any]:
+    def _one_step(
+        self, opening: bool, label: str, enforce_direction: bool = True
+    ) -> dict[str, Any]:
         before_joint = float(self.open_joint.jointPosition)
         before_gap = float(
             self.measurements.sample(f"{label}-before")["opening_gap_actual_mesh_projection_m"]
@@ -102,10 +105,16 @@ class RG2BoundedController:
         joint = sample["joints"]["openCloseJoint_position_m"]
         if joint < bounds[0] - 1e-6 or joint > bounds[1] + 1e-6:
             raise RG2ControllerError(f"openCloseJoint violated bounds: {joint} not in {bounds}")
-        if (opening and joint < before_joint - 1e-9) or (not opening and joint > before_joint + 1e-9):
+        if enforce_direction and (
+            (opening and joint < before_joint - 1e-9)
+            or (not opening and joint > before_joint + 1e-9)
+        ):
             raise RG2ControllerError(f"openCloseJoint moved in the wrong direction during {label}")
         gap_after = float(sample["opening_gap_actual_mesh_projection_m"])
-        if (opening and gap_after < before_gap - 1e-6) or (not opening and gap_after > before_gap + 1e-6):
+        if enforce_direction and (
+            (opening and gap_after < before_gap - 1e-6)
+            or (not opening and gap_after > before_gap + 1e-6)
+        ):
             raise RG2ControllerError(f"Measured mesh gap moved in the wrong direction during {label}")
         return sample
 
@@ -126,48 +135,72 @@ class RG2BoundedController:
         }
 
     def _move_to_joint_target(
-        self, target: float, opening: bool, label: str
+        self,
+        target: float,
+        opening: bool,
+        label: str,
+        allow_initial_reversal: bool = False,
     ) -> tuple[list[dict[str, Any]], bool]:
         samples: list[dict[str, Any]] = []
+        direction_confirmed = not allow_initial_reversal
         for _ in range(self.max_steps):
             current = float(self.open_joint.jointPosition)
             if (opening and current >= target) or (not opening and current <= target):
                 return samples, True
-            sample = self._one_step(opening, label)
+            sample = self._one_step(opening, label, enforce_direction=direction_confirmed)
             samples.append(sample)
             after = sample["joints"]["openCloseJoint_position_m"]
             if abs(after - current) < 1e-9:
                 raise RG2ControllerError(f"openCloseJoint stalled while moving {label}")
-            if (opening and after < current - 1e-9) or (not opening and after > current + 1e-9):
+            if (opening and after > current + 1e-9) or (not opening and after < current - 1e-9):
+                direction_confirmed = True
+            if direction_confirmed and (
+                (opening and after < current - 1e-9)
+                or (not opening and after > current + 1e-9)
+            ):
                 raise RG2ControllerError(f"openCloseJoint moved in the wrong direction while {label}")
         return samples, False
 
     def _close_to_gap(self, target_gap_m: float) -> tuple[list[dict[str, Any]], bool]:
-        """Approach target using one-step prediction; stop before predicted crossing."""
+        """Stop above target with margin for measured reversal travel."""
+        stop_gap_m = target_gap_m + CLOSE_REVERSAL_MARGIN_M
         samples: list[dict[str, Any]] = []
         current = self.measurements.sample("close-approach-start")
         previous_gap: float | None = None
+        closing_direction_confirmed = False
         for _ in range(self.max_steps):
             gap = float(current["opening_gap_actual_mesh_projection_m"])
-            if gap <= target_gap_m:
+            if gap <= stop_gap_m:
                 return samples, False
             if previous_gap is not None:
                 predicted = gap + (gap - previous_gap)
-                if predicted <= target_gap_m:
+                if predicted <= stop_gap_m:
                     return samples, True
             previous_gap = gap
-            nxt = self._one_step(False, "bounded-close-toward-16mm")
+            previous_joint = float(current["joints"]["openCloseJoint_position_m"])
+            nxt = self._one_step(
+                False,
+                "bounded-close-toward-16mm",
+                enforce_direction=closing_direction_confirmed,
+            )
             samples.append(nxt)
+            next_joint = float(nxt["joints"]["openCloseJoint_position_m"])
+            if abs(next_joint - previous_joint) < 1e-9:
+                raise RG2ControllerError("openCloseJoint stalled while closing toward the 16 mm target")
+            if next_joint < previous_joint - 1e-9:
+                closing_direction_confirmed = True
             after_gap = float(nxt["opening_gap_actual_mesh_projection_m"])
-            if after_gap < target_gap_m:
-                return samples, False
+            if after_gap < stop_gap_m:
+                # A single simulator step can cross the guard gap. It is safe
+                # only when the measured opening remains above the real target.
+                return samples, after_gap >= target_gap_m
             if nxt["joints"]["openCloseJoint_position_m"] <= nxt["joints"]["openCloseJoint_bounds_m"][0] + 1e-6:
                 return samples, False
             current = nxt
         return samples, False
 
     def start(self) -> dict[str, Any]:
-        bounds = [float(x) for x in self.open_joint.bounds]
+        bounds = _bounds2(self.open_joint.bounds)
         open_target = bounds[1] - 0.005
         if open_target <= float(self.open_joint.jointPosition):
             raise RG2ControllerError("Verified starting joint position is not below the bounded open target")
@@ -209,6 +242,7 @@ class RG2BoundedController:
                 closing_samples, stopped_before_target = self._close_to_gap(TARGET_GAP_M)
                 final = closing_samples[-1] if closing_samples else open_sample
                 final_gap = float(final["opening_gap_actual_mesh_projection_m"])
+                stop_gap = TARGET_GAP_M + CLOSE_REVERSAL_MARGIN_M
                 reached_position = final_gap >= TARGET_GAP_M and stopped_before_target
                 cycle = {
                     "cycle": cycle_index,
@@ -217,23 +251,43 @@ class RG2BoundedController:
                     "duration_s": float(self.scene.simulation.time) - cycle_start_time,
                     "open_gap_m": float(open_sample["opening_gap_actual_mesh_projection_m"]),
                     "final_gap_m": final_gap,
+                    "close_stop_gap_m": stop_gap,
                     "left_right_symmetry_error_m": float(final["opposing_displacement_difference_m"]),
                     "final_joint_position_m": float(final["joints"]["openCloseJoint_position_m"]),
                     "steps": len(closing_samples),
                     "stopped_before_16mm_crossing": reached_position,
                     "samples": closing_samples,
                 }
-                cycles.append(cycle)
-                self.completed_cycle_summaries.append({
-                    key: value for key, value in cycle.items() if key != "samples"
-                })
                 if not reached_position:
                     raise RG2ControllerError(
-                        f"Cycle {cycle_index} failed to stop above the 16 mm proxy-gap target"
+                        f"Cycle {cycle_index} failed to stop above the guarded gap {stop_gap:.6f} m"
                     )
-                _, reached_open_again = self._move_to_joint_target(open_target, True, f"cycle-{cycle_index}-reopen")
+                reopen_samples, reached_open_again = self._move_to_joint_target(
+                    open_target,
+                    True,
+                    f"cycle-{cycle_index}-reopen",
+                    allow_initial_reversal=True,
+                )
                 if not reached_open_again:
                     raise RG2ControllerError(f"Cycle {cycle_index} did not return to safe-open target")
+                reopen_gaps = [
+                    float(sample["opening_gap_actual_mesh_projection_m"])
+                    for sample in reopen_samples
+                ]
+                reopen_min_gap = min([final_gap, *reopen_gaps])
+                cycle["reopen_min_gap_m"] = reopen_min_gap
+                cycle["reopen_samples"] = reopen_samples
+                cycle["stopped_before_16mm_crossing"] = reopen_min_gap >= TARGET_GAP_M
+                if not cycle["stopped_before_16mm_crossing"]:
+                    raise RG2ControllerError(
+                        f"Cycle {cycle_index} crossed the 16 mm proxy-gap target during reversal: "
+                        f"minimum {reopen_min_gap:.6f} m"
+                    )
+                cycles.append(cycle)
+                self.completed_cycle_summaries.append({
+                    key: value for key, value in cycle.items()
+                    if key not in ("samples", "reopen_samples")
+                })
 
             gaps = [float(s["opening_gap_actual_mesh_projection_m"]) for s in self.samples]
             final_gaps = [float(c["final_gap_m"]) for c in cycles]

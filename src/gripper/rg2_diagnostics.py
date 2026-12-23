@@ -32,6 +32,7 @@ from .rg2_measurements import (
     RIGHT_LINK_PATH,
     RIGHT_TOUCH_PATH,
     RG2MeasurementSystem,
+    _vec3,
 )
 
 
@@ -121,25 +122,53 @@ def assert_scene(sim: Any) -> None:
         raise RuntimeError("Diagnostic scene must be stopped before preparation or a run")
 
 
+def _expected_object_type(path: str) -> tuple[str, str]:
+    if path in (OPEN_JOINT_PATH, CENTER_JOINT_PATH):
+        return "joint", "jointPosition"
+    if path == "/RG2/Script":
+        return "scriptObject", "script"
+    if path.rsplit("/", 1)[-1] in MEASUREMENT_FRAMES:
+        return "dummy", "dummy.type"
+    return "shape", "dimension"
+
+
 def required_path_snapshot(scene: Any, paths: list[str]) -> dict[str, Any]:
     present: dict[str, Any] = {}
     missing: list[str] = []
+    wrong_types: list[dict[str, str]] = []
     for path in paths:
         try:
             obj = scene.getObject(path)
+            expected_type, type_property = _expected_object_type(path)
+            try:
+                if expected_type == "scriptObject":
+                    script_handle = int(obj.script.handle)
+                    if script_handle <= 0:
+                        raise ValueError(f"Invalid associated script handle: {script_handle}")
+                else:
+                    obj.getPropertyInfo(type_property)
+            except Exception as exc:
+                wrong_types.append({
+                    "path": path,
+                    "expected_type": expected_type,
+                    "type_check_property": type_property,
+                    "error": str(exc),
+                })
             present[path] = {
                 "handle": int(obj.handle),
-                "expected_type": (
-                    "joint" if path in (OPEN_JOINT_PATH, CENTER_JOINT_PATH) else
-                    "scriptObject" if path == "/RG2/Script" else
-                    "dummy" if path.startswith("/RG2_Diag") else
-                    "shape"
-                ),
+                "expected_type": expected_type,
                 "name": path.rsplit("/", 1)[-1],
             }
         except Exception:
             missing.append(path)
-    return {"present": present, "missing": missing, "all_present": not missing}
+    return {
+        "present": present,
+        "missing": missing,
+        "wrong_types": wrong_types,
+        "all_present": not missing,
+        "all_types_valid": not wrong_types,
+        "all_valid": not missing and not wrong_types,
+    }
 
 
 def preflight(sim: Any, host: str, port: int, config_source: str) -> dict[str, Any]:
@@ -149,7 +178,10 @@ def preflight(sim: Any, host: str, port: int, config_source: str) -> dict[str, A
         LEFT_LINK_PATH, RIGHT_LINK_PATH, OPEN_JOINT_PATH, CENTER_JOINT_PATH,
     ]
     core = required_path_snapshot(sim.scene, core_paths)
-    frame_paths = [f"/{name}" for name in MEASUREMENT_FRAMES]
+    frame_paths = [
+        f"{parent_path.rstrip('/')}/{name}"
+        for name, (parent_path, _) in MEASUREMENT_FRAMES.items()
+    ]
     extension = required_path_snapshot(
         sim.scene, ["/" + CYLINDER_NAME, *frame_paths]
     )
@@ -167,7 +199,7 @@ def preflight(sim: Any, host: str, port: int, config_source: str) -> dict[str, A
         "simulation_stopped": state == 0,
         "core_required_objects": core,
         "prepared_scene_objects": extension,
-        "preflight_passed": state == 0 and core["all_present"] and SCENE_PATH.name.lower() in active_scene.lower(),
+        "preflight_passed": state == 0 and core["all_valid"] and SCENE_PATH.name.lower() in active_scene.lower(),
         "scene_modified": False,
         "simulation_started": False,
         "gripper_moved": False,
@@ -190,13 +222,18 @@ def _load_tube_config() -> dict[str, float]:
 def _ensure_measurement_frames(sim: Any) -> list[dict[str, Any]]:
     result = []
     for name, (parent_path, local_position) in MEASUREMENT_FRAMES.items():
-        path = "/" + name
+        path = f"{parent_path.rstrip('/')}/{name}"
         try:
             frame = sim.scene.getObject(path)
             created = False
         except Exception:
-            frame = sim.scene.createObject({"type": "dummy", "name": name, "size": 0.003})
-            created = True
+            try:
+                # Migrate a frame left at the scene root by earlier preparation code.
+                frame = sim.scene.getObject("/" + name)
+                created = False
+            except Exception:
+                frame = sim.scene.createObject({"type": "dummy", "name": name, "size": 0.003})
+                created = True
         parent = sim.scene.getObject(parent_path)
         frame.parent = parent.handle
         frame.position = local_position
@@ -283,15 +320,13 @@ def prepare_scene(sim: Any) -> dict[str, Any]:
                 },
                 "dynamics.dynamic": False,
                 "collidable": True,
-                "visible": True,
             }
         )
         cylinder_created = True
     cylinder.setBoolProperty("dynamics.dynamic", False)
     cylinder.collidable = True
-    cylinder.visible = True
     cylinder.setPose([0.0, 0.30, 0.0, 0.0, 0.0, 0.0, 1.0], {"relativeToObject": base.handle})
-    dims = [float(x) for x in cylinder.dimension]
+    dims = _vec3(cylinder.dimension)
     if abs(max(dims[:2]) - tube_config["diameter_m"]) > 0.001:
         raise RuntimeError(f"Diagnostic reference cylinder is not 16 mm: dimensions {dims}")
 
@@ -307,18 +342,28 @@ def prepare_scene(sim: Any) -> dict[str, Any]:
         "opening_axis": "base-local +X",
         "frame_storage": "calculated from touch object poses/dimensions in rg2_measurements; base pose is recorded with every sample",
     }
-    sim.scene.save(str(SCENE_PATH))
     state_after = int(sim.scene.simulation.state)
     if state_after != 0:
         raise RuntimeError(f"Simulation state changed during preparation: {state_after}")
     required = [
         "/RG2", "/RG2/Script", LEFT_TOUCH_PATH, RIGHT_TOUCH_PATH,
         LEFT_LINK_PATH, RIGHT_LINK_PATH, OPEN_JOINT_PATH, CENTER_JOINT_PATH,
-        "/" + CYLINDER_NAME, *[f"/{name}" for name in MEASUREMENT_FRAMES],
+        "/" + CYLINDER_NAME,
+        *[
+            f"{parent_path.rstrip('/')}/{name}"
+            for name, (parent_path, _) in MEASUREMENT_FRAMES.items()
+        ],
     ]
     object_checks = required_path_snapshot(sim.scene, required)
-    if not object_checks["all_present"]:
-        raise RuntimeError(f"Prepared scene is missing required objects: {object_checks['missing']}")
+    if not object_checks["all_valid"]:
+        raise RuntimeError(
+            "Prepared scene object checks failed: "
+            f"missing={object_checks['missing']}, wrong_types={object_checks['wrong_types']}"
+        )
+    # Sample before saving so invalid joint bounds or measurement geometry do not
+    # leave a prepared scene that appears valid but cannot run.
+    preparation_sample = RG2MeasurementSystem(sim.scene).sample("prepare-validation")
+    sim.scene.save(str(SCENE_PATH))
     return {
         "scene_path": str(SCENE_PATH),
         "active_model_path": str(MODEL_COPY),
@@ -338,6 +383,7 @@ def prepare_scene(sim: Any) -> dict[str, Any]:
         "cylinder_configuration": tube_config,
         "measurement_frames": frames,
         "required_object_checks": object_checks,
+        "preparation_measurement_sample": preparation_sample,
         "frame_definitions": frame_definitions,
         "model_copy": model_verification,
         "scene_saved": True,

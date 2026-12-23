@@ -1,0 +1,13 @@
+{
+  "created_at_utc": "2026-12-23T12:26:04.797312+00:00",
+  "mode": "prepare",
+  "host": "127.0.0.1",
+  "port": 24020,
+  "endpoint_config_source": ".env.example",
+  "cycles_requested": 10,
+  "status": "failed",
+  "warnings": [],
+  "error": "float() argument must be a string or a real number, not 'Pose'",
+  "traceback": "Traceback (most recent call last):\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 497, in main\n    payload[\"preparation\"] = prepare_scene(sim)\n                             ~~~~~~~~~~~~~^^^^^\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 365, in prepare_scene\n    preparation_sample = RG2MeasurementSystem(sim.scene).sample(\"prepare-validation\")\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_measurements.py\", line 126, in sample\n    base_world = _pose(self.base.getPose())\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_measurements.py\", line 56, in _pose\n    flattened = _flatten(value)\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_measurements.py\", line 32, in _flatten\n    return [float(value)]\n            ~~~~~^^^^^^^\nTypeError: float() argument must be a string or a real number, not 'Pose'\n",
+  "remote_disconnected_cleanly": true
+}

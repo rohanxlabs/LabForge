@@ -1,0 +1,13 @@
+{
+  "created_at_utc": "2026-12-23T12:25:35.158359+00:00",
+  "mode": "prepare",
+  "host": "127.0.0.1",
+  "port": 24020,
+  "endpoint_config_source": ".env.example",
+  "cycles_requested": 10,
+  "status": "failed",
+  "warnings": [],
+  "error": "only 0-dimensional arrays can be converted to Python scalars",
+  "traceback": "Traceback (most recent call last):\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 496, in main\n    payload[\"preparation\"] = prepare_scene(sim)\n                             ~~~~~~~~~~~~~^^^^^\n  File \"E:\\Projects\\LabForge\\src\\gripper\\rg2_diagnostics.py\", line 328, in prepare_scene\n    dims = [float(x) for x in cylinder.dimension]\n            ~~~~~^^^\nTypeError: only 0-dimensional arrays can be converted to Python scalars\n",
+  "remote_disconnected_cleanly": true
+}
