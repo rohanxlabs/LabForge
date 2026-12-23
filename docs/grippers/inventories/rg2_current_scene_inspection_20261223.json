@@ -1,0 +1,940 @@
+{
+  "captured_at_utc": "2026-12-23T12:56:31.537971+00:00",
+  "endpoint": "127.0.0.1:24020",
+  "remote_api_client": "coppeliasim-python 4.11.0.post2",
+  "scene_path": "E:\\Projects\\LabForge\\simulation\\scenes\\rg2_controller_diagnostic.ttt",
+  "simulation_state": 0,
+  "inspection_scope": "read-only Remote API calls; no scene load, object write, simulation start, step, or motion command",
+  "model_identity": {
+    "root_path": "/RG2",
+    "root_handle": 406,
+    "type": "shape",
+    "model_base": true,
+    "model_hash_reported_by_scene": "4a083206c8f2910d",
+    "model_acknowledgment": "The original CAD data of the gripper is courtesy of On Robot ApS.\n\nRefer to the attached child script for instructions how to perform efficient graspings.",
+    "project_model_path": "E:\\Projects\\LabForge\\simulation\\models\\grippers\\RG2_LabForge.ttm",
+    "installed_model_path": "C:\\Program Files\\CoppeliaRobotics\\CoppeliaSimEdu\\models\\components\\grippers\\RG2.ttm",
+    "project_model_bytes": 573812,
+    "installed_model_bytes": 573812,
+    "project_model_sha256": "aa20eb867afeb81c376bdfab7ef39fa07f771b905fe9a36b206a60d42a1f92b4",
+    "installed_model_sha256": "aa20eb867afeb81c376bdfab7ef39fa07f771b905fe9a36b206a60d42a1f92b4",
+    "files_byte_identical": true,
+    "current_root_dynamic": false,
+    "identity_limit": "modelHash is scene metadata; exact provenance is supported by the matching files and the prior preparation record loading RG2_LabForge.ttm, not by modelHash alone."
+  },
+  "model_hierarchy_count": 54,
+  "hierarchy": [
+    {
+      "handle": 406,
+      "name": "RG2",
+      "type": "shape",
+      "parent_handle": null,
+      "depth": 0
+    },
+    {
+      "handle": 407,
+      "name": "Script",
+      "type": "scriptObject",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 408,
+      "name": "leftJoint",
+      "type": "joint",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 409,
+      "name": "leftLink",
+      "type": "shape",
+      "parent_handle": 408,
+      "depth": 2
+    },
+    {
+      "handle": 410,
+      "name": "leftJoint",
+      "type": "joint",
+      "parent_handle": 409,
+      "depth": 3
+    },
+    {
+      "handle": 411,
+      "name": "leftLink",
+      "type": "shape",
+      "parent_handle": 410,
+      "depth": 4
+    },
+    {
+      "handle": 412,
+      "name": "leftLink1_visible",
+      "type": "shape",
+      "parent_handle": 411,
+      "depth": 5
+    },
+    {
+      "handle": 454,
+      "name": "RG2_DiagLeftContactFrame",
+      "type": "dummy",
+      "parent_handle": 412,
+      "depth": 6
+    },
+    {
+      "handle": 413,
+      "name": "leftForceSensor",
+      "type": "forceSensor",
+      "parent_handle": 411,
+      "depth": 5
+    },
+    {
+      "handle": 414,
+      "name": "leftTouch",
+      "type": "shape",
+      "parent_handle": 413,
+      "depth": 6
+    },
+    {
+      "handle": 456,
+      "name": "RG2_DiagLeftTouchProxyFrame",
+      "type": "dummy",
+      "parent_handle": 414,
+      "depth": 7
+    },
+    {
+      "handle": 415,
+      "name": "leftLoopDummyB",
+      "type": "dummy",
+      "parent_handle": 411,
+      "depth": 5
+    },
+    {
+      "handle": 416,
+      "name": "openCloseLoopDummyB",
+      "type": "dummy",
+      "parent_handle": 411,
+      "depth": 5
+    },
+    {
+      "handle": 417,
+      "name": "leftLink0_visible",
+      "type": "shape",
+      "parent_handle": 409,
+      "depth": 3
+    },
+    {
+      "handle": 418,
+      "name": "rightJoint",
+      "type": "joint",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 419,
+      "name": "rightLink",
+      "type": "shape",
+      "parent_handle": 418,
+      "depth": 2
+    },
+    {
+      "handle": 420,
+      "name": "rightJoint",
+      "type": "joint",
+      "parent_handle": 419,
+      "depth": 3
+    },
+    {
+      "handle": 421,
+      "name": "rightLink",
+      "type": "shape",
+      "parent_handle": 420,
+      "depth": 4
+    },
+    {
+      "handle": 422,
+      "name": "rightLink1_visible",
+      "type": "shape",
+      "parent_handle": 421,
+      "depth": 5
+    },
+    {
+      "handle": 455,
+      "name": "RG2_DiagRightContactFrame",
+      "type": "dummy",
+      "parent_handle": 422,
+      "depth": 6
+    },
+    {
+      "handle": 423,
+      "name": "rightForceSensor",
+      "type": "forceSensor",
+      "parent_handle": 421,
+      "depth": 5
+    },
+    {
+      "handle": 424,
+      "name": "rightTouch",
+      "type": "shape",
+      "parent_handle": 423,
+      "depth": 6
+    },
+    {
+      "handle": 457,
+      "name": "RG2_DiagRightTouchProxyFrame",
+      "type": "dummy",
+      "parent_handle": 424,
+      "depth": 7
+    },
+    {
+      "handle": 425,
+      "name": "rightLoopDummyB",
+      "type": "dummy",
+      "parent_handle": 421,
+      "depth": 5
+    },
+    {
+      "handle": 426,
+      "name": "openCloseJoint",
+      "type": "joint",
+      "parent_handle": 421,
+      "depth": 5
+    },
+    {
+      "handle": 427,
+      "name": "openCloseLoopDummyA",
+      "type": "dummy",
+      "parent_handle": 426,
+      "depth": 6
+    },
+    {
+      "handle": 428,
+      "name": "centerLoopDummyB",
+      "type": "dummy",
+      "parent_handle": 421,
+      "depth": 5
+    },
+    {
+      "handle": 429,
+      "name": "rightLink0_visible",
+      "type": "shape",
+      "parent_handle": 419,
+      "depth": 3
+    },
+    {
+      "handle": 430,
+      "name": "leftJoint",
+      "type": "joint",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 431,
+      "name": "leftLink",
+      "type": "shape",
+      "parent_handle": 430,
+      "depth": 2
+    },
+    {
+      "handle": 432,
+      "name": "leftJoint",
+      "type": "joint",
+      "parent_handle": 431,
+      "depth": 3
+    },
+    {
+      "handle": 433,
+      "name": "leftAuxMass",
+      "type": "shape",
+      "parent_handle": 432,
+      "depth": 4
+    },
+    {
+      "handle": 434,
+      "name": "leftJoint",
+      "type": "joint",
+      "parent_handle": 433,
+      "depth": 5
+    },
+    {
+      "handle": 435,
+      "name": "leftLoopDummyA",
+      "type": "dummy",
+      "parent_handle": 434,
+      "depth": 6
+    },
+    {
+      "handle": 436,
+      "name": "leftLink2_visible",
+      "type": "shape",
+      "parent_handle": 431,
+      "depth": 3
+    },
+    {
+      "handle": 437,
+      "name": "rightJoint",
+      "type": "joint",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 438,
+      "name": "rightLink",
+      "type": "shape",
+      "parent_handle": 437,
+      "depth": 2
+    },
+    {
+      "handle": 439,
+      "name": "rightJoint",
+      "type": "joint",
+      "parent_handle": 438,
+      "depth": 3
+    },
+    {
+      "handle": 440,
+      "name": "rightAuxMass",
+      "type": "shape",
+      "parent_handle": 439,
+      "depth": 4
+    },
+    {
+      "handle": 441,
+      "name": "rightJoint",
+      "type": "joint",
+      "parent_handle": 440,
+      "depth": 5
+    },
+    {
+      "handle": 442,
+      "name": "rightLoopDummyA",
+      "type": "dummy",
+      "parent_handle": 441,
+      "depth": 6
+    },
+    {
+      "handle": 443,
+      "name": "rightLink2_visible",
+      "type": "shape",
+      "parent_handle": 438,
+      "depth": 3
+    },
+    {
+      "handle": 444,
+      "name": "baseVisible",
+      "type": "shape",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 445,
+      "name": "prismJoint",
+      "type": "joint",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 446,
+      "name": "centerAuxMass",
+      "type": "shape",
+      "parent_handle": 445,
+      "depth": 2
+    },
+    {
+      "handle": 447,
+      "name": "centerJoint",
+      "type": "joint",
+      "parent_handle": 446,
+      "depth": 3
+    },
+    {
+      "handle": 448,
+      "name": "centerLoopDummyA",
+      "type": "dummy",
+      "parent_handle": 447,
+      "depth": 4
+    },
+    {
+      "handle": 449,
+      "name": "attachPoint",
+      "type": "forceSensor",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 450,
+      "name": "attachProxSensor",
+      "type": "proximitySensor",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 451,
+      "name": "lowerUpperBaseConnection",
+      "type": "forceSensor",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 452,
+      "name": "upperBase",
+      "type": "shape",
+      "parent_handle": 451,
+      "depth": 2
+    },
+    {
+      "handle": 453,
+      "name": "RG2_DiagBaseFrame",
+      "type": "dummy",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 458,
+      "name": "RG2_DiagCentrelineFrame",
+      "type": "dummy",
+      "parent_handle": 406,
+      "depth": 1
+    },
+    {
+      "handle": 459,
+      "name": "RG2_DiagOpeningAxisFrame",
+      "type": "dummy",
+      "parent_handle": 406,
+      "depth": 1
+    }
+  ],
+  "joints": [
+    {
+      "path": "/RG2/leftJoint",
+      "handle": 408,
+      "type": "joint",
+      "joint_type_raw": 10,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": false,
+      "bounds": [
+        -0.9599310755729675,
+        0.4363322854042053
+      ],
+      "max_velocity_acceleration_jerk": [
+        6.2831854820251465,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/rightJoint",
+      "handle": 418,
+      "type": "joint",
+      "joint_type_raw": 10,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": false,
+      "bounds": [
+        -0.4363323152065277,
+        0.9599310457706451
+      ],
+      "max_velocity_acceleration_jerk": [
+        6.2831854820251465,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/leftJoint[1]",
+      "handle": 430,
+      "type": "joint",
+      "joint_type_raw": 10,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": true,
+      "bounds": {},
+      "max_velocity_acceleration_jerk": [
+        6.2831854820251465,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/rightJoint[1]",
+      "handle": 437,
+      "type": "joint",
+      "joint_type_raw": 10,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": true,
+      "bounds": {},
+      "max_velocity_acceleration_jerk": [
+        6.2831854820251465,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/prismJoint",
+      "handle": 445,
+      "type": "joint",
+      "joint_type_raw": 11,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": false,
+      "bounds": [
+        -0.5,
+        0.5
+      ],
+      "max_velocity_acceleration_jerk": [
+        10.0,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/leftJoint/leftLink/leftJoint",
+      "handle": 410,
+      "type": "joint",
+      "joint_type_raw": 10,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": true,
+      "bounds": {},
+      "max_velocity_acceleration_jerk": [
+        6.2831854820251465,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/rightJoint/rightLink/rightJoint",
+      "handle": 420,
+      "type": "joint",
+      "joint_type_raw": 10,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": true,
+      "bounds": {},
+      "max_velocity_acceleration_jerk": [
+        6.2831854820251465,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/leftJoint[1]/leftLink/leftJoint",
+      "handle": 432,
+      "type": "joint",
+      "joint_type_raw": 11,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": false,
+      "bounds": [
+        -0.5,
+        0.5
+      ],
+      "max_velocity_acceleration_jerk": [
+        10.0,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/rightJoint[1]/rightLink/rightJoint",
+      "handle": 439,
+      "type": "joint",
+      "joint_type_raw": 11,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": false,
+      "bounds": [
+        -0.5,
+        0.5
+      ],
+      "max_velocity_acceleration_jerk": [
+        10.0,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/prismJoint/centerAuxMass/centerJoint",
+      "handle": 447,
+      "type": "joint",
+      "joint_type_raw": 11,
+      "mode_raw": 5,
+      "control_mode_raw": 16,
+      "position": 0.0,
+      "cyclic": false,
+      "bounds": [
+        -0.5,
+        0.5
+      ],
+      "max_velocity_acceleration_jerk": [
+        0.07999999821186066,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/rightJoint/rightLink/rightJoint/rightLink/openCloseJoint",
+      "handle": 426,
+      "type": "joint",
+      "joint_type_raw": 11,
+      "mode_raw": 5,
+      "control_mode_raw": 4,
+      "position": 0.0,
+      "cyclic": false,
+      "bounds": [
+        -0.04800000041723251,
+        0.05380000174045563
+      ],
+      "max_velocity_acceleration_jerk": [
+        0.10999999940395355,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/leftJoint[1]/leftLink/leftJoint/leftAuxMass/leftJoint",
+      "handle": 434,
+      "type": "joint",
+      "joint_type_raw": 12,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": true,
+      "bounds": {},
+      "max_velocity_acceleration_jerk": [
+        0.0,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    },
+    {
+      "path": "/RG2/rightJoint[1]/rightLink/rightJoint/rightAuxMass/rightJoint",
+      "handle": 441,
+      "type": "joint",
+      "joint_type_raw": 12,
+      "mode_raw": 5,
+      "control_mode_raw": 0,
+      "position": 0.0,
+      "cyclic": true,
+      "bounds": {},
+      "max_velocity_acceleration_jerk": [
+        0.0,
+        6.2831854820251465,
+        6.2831854820251465
+      ]
+    }
+  ],
+  "candidate_mounts": [
+    {
+      "path": "/RG2/attachPoint",
+      "handle": 449,
+      "type": "forceSensor",
+      "pose_relative_to_root": [
+        0.0,
+        0.0,
+        0.1444999873638153,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "parent_handle": 406
+    },
+    {
+      "path": "/RG2/attachProxSensor",
+      "handle": 450,
+      "type": "proximitySensor",
+      "pose_relative_to_root": [
+        0.0,
+        0.0,
+        0.1444999873638153,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "parent_handle": 406
+    },
+    {
+      "path": "/RG2/lowerUpperBaseConnection",
+      "handle": 451,
+      "type": "forceSensor",
+      "pose_relative_to_root": [
+        0.0,
+        0.0,
+        0.020499998703598976,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "parent_handle": 406
+    }
+  ],
+  "geometry_and_collision": [
+    {
+      "path": "/RG2",
+      "handle": 406,
+      "type": "shape",
+      "dimensions": [
+        0.04820000007748604,
+        0.052000001072883606,
+        0.008999999612569809
+      ],
+      "dynamic": false,
+      "visible": false,
+      "collidable": false,
+      "respondable": true
+    },
+    {
+      "path": "/RG2/baseVisible",
+      "handle": 444,
+      "type": "shape",
+      "dimensions": [
+        0.06820016354322433,
+        0.0520001407712698,
+        0.13225148618221283
+      ],
+      "dynamic": false,
+      "visible": true,
+      "collidable": true,
+      "respondable": false
+    },
+    {
+      "path": "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible",
+      "handle": 412,
+      "type": "shape",
+      "dimensions": [
+        0.01768845342036999,
+        0.020001616792285487,
+        0.060708456608412543
+      ],
+      "dynamic": false,
+      "visible": true,
+      "collidable": true,
+      "respondable": false
+    },
+    {
+      "path": "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible",
+      "handle": 422,
+      "type": "shape",
+      "dimensions": [
+        0.017688354706359127,
+        0.020001521328589268,
+        0.060708565677599045
+      ],
+      "dynamic": false,
+      "visible": true,
+      "collidable": true,
+      "respondable": false
+    },
+    {
+      "path": "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftForceSensor/leftTouch",
+      "handle": 414,
+      "type": "shape",
+      "dimensions": [
+        0.0045004163052727916,
+        0.020004173775357327,
+        0.029501768890659273
+      ],
+      "dynamic": true,
+      "visible": false,
+      "collidable": false,
+      "respondable": true
+    },
+    {
+      "path": "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightForceSensor/rightTouch",
+      "handle": 424,
+      "type": "shape",
+      "dimensions": [
+        0.004500457541200133,
+        0.020004067609707236,
+        0.029501803925238653
+      ],
+      "dynamic": true,
+      "visible": false,
+      "collidable": false,
+      "respondable": true
+    }
+  ],
+  "embedded_script": {
+    "enabled": true,
+    "sha256": "0337c01980de94f1afb14b5f2c7a6957808bbe035d44ed2673af9775acbbc8de",
+    "source": "sim=require('sim-1')\n\nfunction sysCall_init()\r\n    motorHandle=sim.getObject('../openCloseJoint')\r\n    centerJoint=sim.getObject('../centerJoint')\r\n    motorVelocity=0.05 -- m/s\r\n    motorForce=20 -- N\r\nend\n\r\nfunction sysCall_actuation()\r\n    local v=-motorVelocity\r\n    local data=sim.getIntProperty(sim.handle_scene, 'signal.RG2_open', {noError = true})\r\n    if data and data~=0 then\r\n        v=motorVelocity\r\n    end\r\n    sim.setJointTargetForce(motorHandle,motorForce)\r\n    sim.setJointTargetVelocity(motorHandle,v)\r\nend\r\n\r\nfunction sysCall_joint(inData)\r\n    if inData.handle==centerJoint then\r\n        local error=(-sim.getJointPosition(motorHandle)/2)-inData.currentPos \r\n        local ctrl=error*20 \r\n        local velocityToApply=ctrl \r\n        if (velocityToApply>inData.maxVel) then \r\n            velocityToApply=inData.maxVel \r\n        end \r\n        if (velocityToApply<-inData.maxVel) then \r\n            velocityToApply=-inData.maxVel \r\n        end \r\n        local forceOrTorqueToApply=inData.maxForce \r\n        local outData={vel=velocityToApply,force=forceOrTorqueToApply} \r\n        return outData \r\n    end\r\nend \r\n\r\n    -- You have basically 2 alternatives to grasp an object:\r\n    --\r\n    -- 1. You try to grasp it in a realistic way. This is quite delicate and sometimes requires\r\n    --    to carefully adjust several parameters (e.g. motor forces/torques/velocities, friction\r\n    --    coefficients, object masses and inertias)\r\n    --\r\n    -- 2. You fake the grasping by attaching the object to the gripper via a connector. This is\r\n    --    much easier and offers very stable results.\r\n    --\r\n    -- Alternative 2 is explained hereafter:\r\n    --\r\n    --\r\n    -- a) In the initialization phase, retrieve some handles:\r\n    -- \r\n    -- connector=sim.getObject('../attachPoint')\r\n    -- objectSensor=sim.getObject('../attachProxSensor')\r\n    \r\n    -- b) Before closing the gripper, check which dynamically non-static and respondable object is\r\n    --    in-between the fingers. Then attach the object to the gripper:\r\n    --\r\n    -- index=0\r\n    -- while true do\r\n    --     shape=sim.getObjects(index,sim.sceneobject_shape)\r\n    --     if (shape==-1) then\r\n    --         break\r\n    --     end\r\n    --     if sim.getBoolProperty(shape, 'dynamic') and sim.getBoolProperty(shape, 'respondable') and (sim.checkProximitySensor(objectSensor,shape)==1) then\r\n    --         -- Ok, we found a non-static respondable shape that was detected\r\n    --         attachedShape=shape\r\n    --         -- Do the connection:\r\n    --         sim.setObjectParent(attachedShape,connector,true)\r\n    --         break\r\n    --     end\r\n    --     index=index+1\r\n    -- end\r\n    \r\n    -- c) And just before opening the gripper again, detach the previously attached shape:\r\n    --\r\n    -- sim.setObjectParent(attachedShape,-1,true)\r\n"
+  },
+  "live_measurement_sample": {
+    "timestamp_utc": "2026-12-23T12:56:29.895470+00:00",
+    "simulation_time_s": 4.2549999999999315,
+    "label": "read-only-inspection",
+    "base": {
+      "world_pose_xyzw": [
+        -0.15,
+        0.025,
+        0.0045,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "left_contact_frame": {
+      "frame_definition": "closest actual mesh point on leftLink1_visible to rightLink1_visible; orientation is leftLink1_visible frame",
+      "base_relative_pose_xyzw": [
+        0.03260141321113018,
+        3.071473963525001e-06,
+        0.17284989641649243,
+        0.9922342896461487,
+        0.0002067603636533022,
+        0.12438270449638367,
+        -2.964695704577025e-05
+      ],
+      "world_pose_xyzw": [
+        -0.11739858678886982,
+        0.025003071473963526,
+        0.17734989641649243,
+        0.9922342896461487,
+        0.0002067603636533022,
+        0.12438270449638367,
+        -2.964695704577025e-05
+      ],
+      "surface_point_base_m": [
+        0.023597715490070087,
+        0.00999998046017396,
+        0.19188002599958393
+      ],
+      "surface_point_world_m": [
+        -0.1264022845099299,
+        0.03499998046017396,
+        0.19638002599958393
+      ],
+      "touch_proxy_base_pose_xyzw": [
+        0.02584779839668294,
+        1.1346299356659872e-07,
+        0.18712914374589296,
+        -1.204263000431638e-08,
+        -2.555728961795012e-08,
+        6.886648803300366e-12,
+        1.0
+      ],
+      "touch_proxy_world_pose_xyzw": [
+        -0.12415220160331705,
+        0.025000113462993568,
+        0.19162914374589296,
+        -1.204263000431638e-08,
+        -2.555728961795012e-08,
+        6.886648803300366e-12,
+        1.0
+      ],
+      "touch_proxy_dimensions_local_m": [
+        0.0045004163052727916,
+        0.020004173775357327,
+        0.029501768890659273
+      ]
+    },
+    "right_contact_frame": {
+      "frame_definition": "closest actual mesh point on rightLink1_visible to leftLink1_visible; orientation is rightLink1_visible frame",
+      "base_relative_pose_xyzw": [
+        -0.032601402885464315,
+        3.099347018867965e-06,
+        0.1728499065520446,
+        0.12438090145587921,
+        -2.9117234589648433e-05,
+        0.9922345280647278,
+        0.00020725280046463013
+      ],
+      "world_pose_xyzw": [
+        -0.1826014028854643,
+        0.02500309934701887,
+        0.1773499065520446,
+        0.12438090145587921,
+        -2.9117234589648433e-05,
+        0.9922345280647278,
+        0.00020725280046463013
+      ],
+      "surface_point_base_m": [
+        -0.0235977713889311,
+        0.009999970317880635,
+        0.191879990596777
+      ],
+      "surface_point_world_m": [
+        -0.1735977713889311,
+        0.03499997031788064,
+        0.196379990596777
+      ],
+      "touch_proxy_base_pose_xyzw": [
+        -0.025847797293957114,
+        1.491669454831146e-07,
+        0.18712914231450792,
+        7.015459827647286e-12,
+        1.0401436156826094e-08,
+        -2.581418585834161e-12,
+        1.0
+      ],
+      "touch_proxy_world_pose_xyzw": [
+        -0.1758477972939571,
+        0.025000149166945485,
+        0.19162914231450792,
+        7.015459827647286e-12,
+        1.0401436156826094e-08,
+        -2.581418585834161e-12,
+        1.0
+      ],
+      "touch_proxy_dimensions_local_m": [
+        0.004500457541200133,
+        0.020004067609707236,
+        0.029501803925238653
+      ]
+    },
+    "mesh_distance_query": {
+      "left_shape": "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible",
+      "right_shape": "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible",
+      "minimum_euclidean_distance_m": 0.04719548687901556,
+      "returned_handles": [
+        412,
+        422
+      ],
+      "opening_gap_projection_uses_actual_mesh_points": true
+    },
+    "joints": {
+      "openCloseJoint_position_m": 0.0,
+      "openCloseJoint_bounds_m": [
+        -0.04800000041723251,
+        0.05380000174045563
+      ],
+      "centerJoint_position_m": 0.0
+    },
+    "opening_axis_base": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "opening_gap_actual_mesh_projection_m": 0.047195486879001186,
+    "touch_proxy_face_projection_m": 0.0471951587674036,
+    "left_outward_displacement_m": 0.0,
+    "right_outward_displacement_m": -0.0,
+    "opposing_displacement_difference_m": 0.0,
+    "surface_shape_orientation_difference_deg": 151.4197737254028,
+    "local_x_inward_normal_opposition_error_deg": 151.4197321649176,
+    "contact_reference_limit": "Closest points come from visible link1 mesh distance, but exact local surface normals are not returned by checkDistance; local X is a frame approximation."
+  },
+  "scene_added_objects": [
+    "RG2_DiagnosticCylinder_16mm",
+    "RG2_DiagBaseFrame",
+    "RG2_DiagLeftContactFrame",
+    "RG2_DiagRightContactFrame",
+    "RG2_DiagLeftTouchProxyFrame",
+    "RG2_DiagRightTouchProxyFrame",
+    "RG2_DiagCentrelineFrame",
+    "RG2_DiagOpeningAxisFrame"
+  ]
+}

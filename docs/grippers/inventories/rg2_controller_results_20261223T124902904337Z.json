@@ -1,0 +1,125 @@
+{
+  "created_at_utc": "2026-12-23T12:48:49.318284+00:00",
+  "mode": "read-only-preflight",
+  "host": "127.0.0.1",
+  "port": 24020,
+  "endpoint_config_source": ".env.example",
+  "cycles_requested": 10,
+  "status": "preflight_passed",
+  "warnings": [],
+  "preflight": {
+    "mode": "read-only-preflight",
+    "connection_succeeded": true,
+    "host": "127.0.0.1",
+    "port": 24020,
+    "endpoint_config_source": ".env.example",
+    "simulator_version": "CoppeliaSim Edu 4.11 (configured installation)",
+    "active_scene": "E:\\Projects\\LabForge\\simulation\\scenes\\rg2_controller_diagnostic.ttt",
+    "diagnostic_scene_loaded": true,
+    "simulation_state": 0,
+    "simulation_stopped": true,
+    "core_required_objects": {
+      "present": {
+        "/RG2": {
+          "handle": 406,
+          "expected_type": "shape",
+          "name": "RG2"
+        },
+        "/RG2/Script": {
+          "handle": 407,
+          "expected_type": "scriptObject",
+          "name": "Script"
+        },
+        "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftForceSensor/leftTouch": {
+          "handle": 414,
+          "expected_type": "shape",
+          "name": "leftTouch"
+        },
+        "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightForceSensor/rightTouch": {
+          "handle": 424,
+          "expected_type": "shape",
+          "name": "rightTouch"
+        },
+        "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible": {
+          "handle": 412,
+          "expected_type": "shape",
+          "name": "leftLink1_visible"
+        },
+        "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible": {
+          "handle": 422,
+          "expected_type": "shape",
+          "name": "rightLink1_visible"
+        },
+        "/RG2/rightJoint/rightLink/rightJoint/rightLink/openCloseJoint": {
+          "handle": 426,
+          "expected_type": "joint",
+          "name": "openCloseJoint"
+        },
+        "/RG2/prismJoint/centerAuxMass/centerJoint": {
+          "handle": 447,
+          "expected_type": "joint",
+          "name": "centerJoint"
+        }
+      },
+      "missing": [],
+      "wrong_types": [],
+      "all_present": true,
+      "all_types_valid": true,
+      "all_valid": true
+    },
+    "prepared_scene_objects": {
+      "present": {
+        "/RG2_DiagnosticCylinder_16mm": {
+          "handle": 163,
+          "expected_type": "shape",
+          "name": "RG2_DiagnosticCylinder_16mm"
+        },
+        "/RG2/RG2_DiagBaseFrame": {
+          "handle": 453,
+          "expected_type": "dummy",
+          "name": "RG2_DiagBaseFrame"
+        },
+        "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible/RG2_DiagLeftContactFrame": {
+          "handle": 454,
+          "expected_type": "dummy",
+          "name": "RG2_DiagLeftContactFrame"
+        },
+        "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible/RG2_DiagRightContactFrame": {
+          "handle": 455,
+          "expected_type": "dummy",
+          "name": "RG2_DiagRightContactFrame"
+        },
+        "/RG2/leftJoint/leftLink/leftJoint/leftLink/leftForceSensor/leftTouch/RG2_DiagLeftTouchProxyFrame": {
+          "handle": 456,
+          "expected_type": "dummy",
+          "name": "RG2_DiagLeftTouchProxyFrame"
+        },
+        "/RG2/rightJoint/rightLink/rightJoint/rightLink/rightForceSensor/rightTouch/RG2_DiagRightTouchProxyFrame": {
+          "handle": 457,
+          "expected_type": "dummy",
+          "name": "RG2_DiagRightTouchProxyFrame"
+        },
+        "/RG2/RG2_DiagCentrelineFrame": {
+          "handle": 458,
+          "expected_type": "dummy",
+          "name": "RG2_DiagCentrelineFrame"
+        },
+        "/RG2/RG2_DiagOpeningAxisFrame": {
+          "handle": 459,
+          "expected_type": "dummy",
+          "name": "RG2_DiagOpeningAxisFrame"
+        }
+      },
+      "missing": [],
+      "wrong_types": [],
+      "all_present": true,
+      "all_types_valid": true,
+      "all_valid": true
+    },
+    "preflight_passed": true,
+    "scene_modified": false,
+    "simulation_started": false,
+    "gripper_moved": false
+  },
+  "remote_disconnected_cleanly": true
+}
