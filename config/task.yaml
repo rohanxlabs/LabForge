@@ -30,7 +30,7 @@ task:
 scene_geometry:
   table_radius: 0.55
   table_height: 0.02
-  table_z_offset_from_robot_base: -0.015
+  table_z_offset_from_robot_base: -0.025
   world_anchor_size: 0.001
   fixture_radius: 0.03
   fixture_height: 0.004

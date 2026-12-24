@@ -222,7 +222,7 @@ def test_rg2_signal_mapping_keeps_embedded_script_as_joint_writer():
     cell.scene = Scene()
     cell.scene.simulation = simulation
     cell.sim = type("Sim", (), {"self": Stepping()})()
-    cell.jaw = type("Jaw", (), {"jointPosition": -0.02})()
+    cell.jaw = type("Jaw", (), {"joint": type("Joint", (), {"position": -0.02})()})()
     cell.jaw_target = 0.0
     cell.task_cfg = {"jaw_open_signal": "signal.RG2_open"}
     cell.task_state = TaskStateMachine()
@@ -232,7 +232,7 @@ def test_rg2_signal_mapping_keeps_embedded_script_as_joint_writer():
 
     cell.step()
     assert calls[-1] == (1, "setIntProperty", "signal.RG2_open", 1)
-    cell.jaw.jointPosition = 0.0
+    cell.jaw.joint.position = 0.0
     cell.jaw_target = -0.031
     cell.step()
     assert calls[-1] == (1, "setIntProperty", "signal.RG2_open", 0)
@@ -673,7 +673,7 @@ def test_cli_modes_are_mutually_exclusive():
     assert parse_args(["--build-scene"]).build_scene
     assert parse_args(["--home-only"]).home_only
     assert parse_args(["--path-check"]).path_check
-    assert str(parse_args(["--preflight", "--scene-file", "results/check.ttt"]).scene_file) == "results\\check.ttt"
+    assert parse_args(["--preflight", "--scene-file", "results/check.ttt"]).scene_file == Path("results/check.ttt")
 
     with redirect_stderr(StringIO()):
         try:
@@ -847,6 +847,16 @@ def test_collision_detected_and_query_failure_stop_motion():
         raise AssertionError("collision was ignored")
     assert cell.collision_observations[0]["collided"] is True
 
+    class ClearRobot:
+        def checkCollision(self, handle):
+            return False, [type("InvalidHandle", (), {"handle": None})()]
+
+    cell.ur5 = ClearRobot()
+    cell.gripper = ClearRobot()
+    observations = cell.check_collisions()
+    assert len(observations) == 2
+    assert all(not event["collided"] and event["handles"] == [] for event in observations)
+
     class BrokenRobot:
         def checkCollision(self, handle):
             raise OSError("remote query unavailable")
@@ -859,6 +869,68 @@ def test_collision_detected_and_query_failure_stop_motion():
         assert "Collision query failed" in str(exc)
     else:
         raise AssertionError("unavailable collision query was treated as clear")
+
+
+def test_runtime_startup_holds_measured_nonzero_joint_pose_not_stale_cache():
+    measured = np.array([0.2, -0.4, 1.926, -0.2, 1.4, 0.8])
+    stale = measured.copy()
+    stale[2] = 1.256
+
+    class Joint:
+        def __init__(self, position):
+            self.joint = self
+            self.position = float(position)
+            self.targetPosition = None
+
+    cell = Cell.__new__(Cell)
+    cell.joints = [Joint(position) for position in measured]
+    cell.q = stale
+    cell.robot_cfg = {
+        "degrees_of_freedom": 6,
+        "audit_comparison_tolerance": 1e-5,
+    }
+    cell.task_cfg = {"tcp_settle_max_steps": 10}
+    steps = []
+    cell.step = lambda: steps.append("step")
+
+    settled = cell.hold_joints_until_stable()
+
+    assert np.allclose(settled, measured)
+    assert np.allclose(cell.q, measured)
+    assert np.allclose(
+        [joint.targetPosition for joint in cell.joints], measured
+    )
+    assert not np.allclose(stale, measured)
+    assert len(steps) == 3
+
+
+def test_runtime_startup_joint_hold_fails_on_stability_timeout():
+    class Joint:
+        def __init__(self):
+            self.joint = self
+            self.position = 0.2
+            self.targetPosition = None
+
+    cell = Cell.__new__(Cell)
+    cell.joints = [Joint() for _ in range(6)]
+    cell.q = np.zeros(6)
+    cell.robot_cfg = {"degrees_of_freedom": 6, "audit_comparison_tolerance": 1e-5}
+    cell.task_cfg = {"tcp_settle_max_steps": 4}
+    steps = []
+
+    def moving_step():
+        steps.append("step")
+        for joint in cell.joints:
+            joint.position += 0.01
+
+    cell.step = moving_step
+    try:
+        cell.hold_joints_until_stable()
+    except RuntimeError as exc:
+        assert "did not stabilize within 4 steps" in str(exc)
+    else:
+        raise AssertionError("unstable joints passed startup settling")
+    assert len(steps) == 4
 
 
 def test_collision_whitelist_allows_only_exact_grasp_contact_pairs():
@@ -922,7 +994,7 @@ def test_each_stepping_loop_aborts_when_step_raises():
             self.robot_cfg = configuration_module.load_configuration()["robot"]["robot"]
             self.calls = 0
             self.tcp = type("TCP", (), {"getPose": lambda _: [0, 0, 0, 0, 0, 0, 1]})()
-            self.jaw = type("Jaw", (), {"jointPosition": 0.0})()
+            self.jaw = type("Jaw", (), {"joint": type("Joint", (), {"position": 0.0})()})()
 
         def step(self):
             self.calls += 1
@@ -1099,7 +1171,7 @@ def test_task_aborts_when_simulation_stops_during_step():
     cell = Cell.__new__(Cell)
     cell.scene = Scene(simulation)
     cell.sim = type("Sim", (), {"self": SteppingSelf()})()
-    cell.jaw = type("Jaw", (), {"jointPosition": 0.0})()
+    cell.jaw = type("Jaw", (), {"joint": type("Joint", (), {"position": 0.0})()})()
     cell.jaw_target = 0.0
     cell.task_cfg = configuration_module.load_configuration()["task"]["task"]
     cell.step_index = 0
@@ -1283,6 +1355,9 @@ def test_home_only_mode_starts_moves_home_and_stops_without_running_task():
         def validate_targets(self):
             self.validated_tool_yaw_degrees = 0.0
 
+        def initialize_runtime_motion(self):
+            events.append("initialize-runtime-motion")
+
         def disable_script(self, path):
             events.append("disable-script")
 
@@ -1298,6 +1373,10 @@ def test_home_only_mode_starts_moves_home_and_stops_without_running_task():
             result = pick_and_place.main(["--home-only"])
 
     assert result == 0
+    assert events.index("initialize-runtime-motion") < next(
+        i for i, event in enumerate(events)
+        if isinstance(event, tuple) and event[0] == "move"
+    )
     assert [event for event in events if isinstance(event, tuple) and event[0] == "move"] == [
         ("move", "guarded home-only check", [0.0, 0.0, 1.0]),
     ]
@@ -1349,6 +1428,8 @@ def run_tests():
         test_task_state_machine_accepts_sequence_and_rejects_illegal_transition,
         test_failed_task_does_not_run_later_stages,
         test_collision_detected_and_query_failure_stop_motion,
+        test_runtime_startup_holds_measured_nonzero_joint_pose_not_stale_cache,
+        test_runtime_startup_joint_hold_fails_on_stability_timeout,
         test_collision_whitelist_allows_only_exact_grasp_contact_pairs,
         test_motion_rejects_joint_limit_and_ik_branch_jump,
         test_each_stepping_loop_aborts_when_step_raises,

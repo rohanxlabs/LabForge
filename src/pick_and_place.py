@@ -354,7 +354,7 @@ class Cell:
                 if limits.shape != (3,):
                     raise RuntimeError("expected velocity, acceleration, and jerk limits")
                 max_velocity, max_acceleration = limits[:2]
-                position = float(joint.jointPosition)
+                position = float(joint.joint.position)
                 pose = floats(joint.getPose())
             except Exception as exc:
                 raise RuntimeError(f"Could not inspect configured robot joint {path}: {exc}") from exc
@@ -414,6 +414,97 @@ class Cell:
             frozenset((int(self.right_finger.handle), int(self.tube.handle))),
         }
 
+    def measured_joint_positions(self):
+        positions = np.asarray(
+            [float(joint.joint.position) for joint in self.joints], dtype=float
+        )
+        if positions.shape != (self.robot_cfg["degrees_of_freedom"],) or not np.isfinite(positions).all():
+            raise RuntimeError("Runtime joint positions must be finite and match the configured DOF.")
+        return positions
+
+    def hold_joints_until_stable(self, stage="startup"):
+        previous = self.measured_joint_positions()
+        self.command(previous)
+        tolerance = self.robot_cfg["audit_comparison_tolerance"]
+        max_steps = self.task_cfg["tcp_settle_max_steps"]
+        required_stable_steps = 3
+        stable_steps = 0
+        print(f"[joint-hold:{stage}] measured targets rad: {previous.tolist()}")
+        for step in range(1, max_steps + 1):
+            self.step()
+            current = self.measured_joint_positions()
+            max_change = float(np.max(np.abs(current - previous)))
+            if max_change <= tolerance:
+                stable_steps += 1
+                if stable_steps >= required_stable_steps:
+                    self.q = current.copy()
+                    print(
+                        f"[joint-hold:{stage}] stable after {step} steps; "
+                        f"measured rad: {current.tolist()}"
+                    )
+                    return current
+            else:
+                stable_steps = 0
+            previous = current
+        raise RuntimeError(
+            f"Robot joints did not stabilize within {max_steps} steps; "
+            f"last maximum change was {max_change:.9g} rad."
+        )
+
+    def verify_kinematics_with_probe(self):
+        start = self.measured_joint_positions()
+        self.q = start.copy()
+        before_tcp = floats(self.tcp.getPose())[:3]
+        before_prediction = self.arm.chain(start)[0]
+        print(f"[kinematic-probe] starting joints rad: {start.tolist()}")
+        print(f"[kinematic-probe] starting measured TCP m: {before_tcp.tolist()}")
+        print(f"[kinematic-probe] starting predicted TCP m: {before_prediction.tolist()}")
+
+        probe_joint = 2
+        probe_delta = 0.01
+        probe_value = start[probe_joint] + probe_delta
+        if probe_value > self.bounds[probe_joint, 1]:
+            probe_delta = -probe_delta
+            probe_value = start[probe_joint] + probe_delta
+        if probe_value < self.bounds[probe_joint, 0]:
+            raise RuntimeError("No safe 0.01 rad probe direction is available for joint 3.")
+        probe_goal = start.copy()
+        probe_goal[probe_joint] = probe_value
+        print(f"[kinematic-probe] commanded goal rad: {probe_goal.tolist()}")
+        self.move_joints(probe_goal)
+
+        measured_joints = self.measured_joint_positions()
+        measured_tcp = floats(self.tcp.getPose())[:3]
+        predicted_tcp = self.arm.chain(measured_joints)[0]
+        tcp_error = float(np.linalg.norm(predicted_tcp - measured_tcp))
+        observed_joint_delta = abs(float(measured_joints[probe_joint] - start[probe_joint]))
+        tolerance = self.task_cfg["tcp_settle_tolerance"]
+        print(f"[kinematic-probe] measured joints rad: {measured_joints.tolist()}")
+        print(f"[kinematic-probe] measured TCP m: {measured_tcp.tolist()}")
+        print(f"[kinematic-probe] predicted TCP m: {predicted_tcp.tolist()}")
+        print(
+            f"[kinematic-probe] TCP model error: {tcp_error * 1000:.3f} mm "
+            f"(limit {tolerance * 1000:.3f} mm)"
+        )
+        if observed_joint_delta <= self.robot_cfg["audit_comparison_tolerance"]:
+            raise RuntimeError("Joint 3 did not move during the kinematic consistency probe.")
+        if tcp_error > tolerance:
+            raise RuntimeError(
+                f"Kinematic consistency probe failed: predicted TCP differs from measured "
+                f"TCP by {tcp_error * 1000:.1f} mm; limit is {tolerance * 1000:.1f} mm."
+            )
+
+        self.move_joints(start)
+        self.hold_joints_until_stable("post-probe return")
+        self.build_arm()
+        self.validate_targets()
+
+    def initialize_runtime_motion(self):
+        self.hold_joints_until_stable()
+        self.build_arm()
+        self.validate_targets()
+        self.verify_kinematics_with_probe()
+
     def configure_contact_geometry(self):
         """Enable configured prototype dynamics and finger contact surfaces."""
         self.tube.collidable = True
@@ -458,7 +549,7 @@ class Cell:
 
     # ---------- motion ----------
     def step(self):
-        position = float(self.jaw.jointPosition)
+        position = float(self.jaw.joint.position)
         # The RG2 child script is the only joint writer; this signal selects open or close.
         self.scene._call(self.scene.handle, "setIntProperty", self.task_cfg["jaw_open_signal"],
                          1 if position < self.jaw_target else 0)
@@ -480,10 +571,11 @@ class Cell:
             for moving_path, moving_model in moving_models:
                 for path, obstacle in self.collision_objects:
                     collided, handles = moving_model.checkCollision(obstacle.handle)
+                    collided = bool(collided)
                     event = {"moving_model": moving_path, "obstacle": path,
-                             "collided": bool(collided),
-                             "handles": [int(getattr(handle, "handle", handle))
-                                         for handle in handles],
+                             "collided": collided,
+                             "handles": ([int(getattr(handle, "handle", handle))
+                                          for handle in handles] if collided else []),
                              "expected_contact": False}
                     observations.append(event)
                     self.collision_observations.append(event)
@@ -518,7 +610,7 @@ class Cell:
 
     def command(self, q):
         for joint, value in zip(self.joints, q):
-            joint.targetPos = float(value)
+            joint.joint.targetPosition = float(value)
 
     def move_joints(self, q_goal, speed=None):
         """Quintic joint-space move with zero start and end velocity."""
@@ -611,7 +703,7 @@ class Cell:
         self.jaw_target = target
         for _ in range(self.task_cfg["jaw_settle_max_steps"]):
             self.step()
-            if abs(float(self.jaw.jointPosition) - target) < self.task_cfg["jaw_settle_tolerance"]:
+            if abs(float(self.jaw.joint.position) - target) < self.task_cfg["jaw_settle_tolerance"]:
                 return
         raise RuntimeError(f"Gripper did not reach {label} position")
 
@@ -831,8 +923,7 @@ def main(argv: Sequence[str] | None = None):
             sim.self.setStepping(True)
             start_attempted = True
             sim.scene.simulation.start()
-            sim.self.step()
-            cell.command(cell.q)
+            cell.initialize_runtime_motion()
             pose_error = cell.move_to("guarded home-only check", cell.validated_targets["home"])
             print(
                 f"Home TCP position error: {pose_error['position_error_m'] * 1000:.3f} mm; "
@@ -846,9 +937,7 @@ def main(argv: Sequence[str] | None = None):
             sim.self.setStepping(True)
             start_attempted = True
             sim.scene.simulation.start()
-            sim.self.step()
-            cell.build_arm()
-            cell.command(cell.q)
+            cell.initialize_runtime_motion()
             cell.run_path_check()
             return 0
 

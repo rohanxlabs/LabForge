@@ -7,7 +7,7 @@ table:
   size: [0.80, 0.60, 0.05]
   position: [0.0, 0.0, 0.75]
 robot:
-  base_position: [0.0, -0.15, 0.775]
+  base_position: [0.0, -0.15, 0.785]
 racks:
   source:
     position: [-0.20, 0.15, 0.775]
