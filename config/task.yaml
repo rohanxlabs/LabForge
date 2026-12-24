@@ -10,6 +10,7 @@ units:
 task:
   approach_height: 0.12
   grasp_height: 0.075
+  # Legacy derived-home inputs. Home runtime is sourced exclusively from workspace.yaml targets.home.
   home_clearance: 0.22
   home_x_offset: 0.0
   joint_speed: 0.6

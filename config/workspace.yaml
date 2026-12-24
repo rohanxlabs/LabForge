@@ -14,6 +14,7 @@ racks:
   destination:
     position: [0.20, 0.15, 0.775]
 targets:
+  # Single source of truth for runtime home motion. Keep this aligned with the approved workcell.
   home: [0.0, 0.15, 1.07]
   pick: [-0.20, 0.15, 0.90]
   place: [0.20, 0.15, 0.90]

@@ -1097,6 +1097,21 @@ def test_configured_home_target_matches_workspace_home():
     assert np.allclose(runtime_home, configured_home, rtol=0, atol=1e-12)
 
 
+def test_configured_home_target_does_not_rederive_from_rack_or_offsets():
+    cell = FakeCell()
+    cell.workspace["targets"]["home"] = [0.30, -0.20, 1.10]
+    cell.source = np.array([-0.50, 0.40, 0.775], float)
+    cell.task_cfg["home_x_offset"] = 9.0
+    cell.task_cfg["home_clearance"] = 9.0
+
+    assert np.allclose(
+        cell.configured_targets()["home"],
+        np.array([0.30, -0.20, 1.10]),
+        rtol=0,
+        atol=1e-12,
+    )
+
+
 def test_configuration_rejects_attachment_grasp_model():
     config = _configuration_with_patch(
         "test_tube.yaml",
@@ -2013,6 +2028,7 @@ def run_tests():
         test_cli_modes_are_mutually_exclusive,
         test_configuration_loads_all_project_files,
         test_configured_home_target_matches_workspace_home,
+        test_configured_home_target_does_not_rederive_from_rack_or_offsets,
         test_configuration_rejects_attachment_grasp_model,
         test_configuration_rejects_missing_required_scene_path,
         test_configuration_rejects_wrong_units_and_types,

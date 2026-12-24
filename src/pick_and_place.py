@@ -1278,8 +1278,7 @@ class Cell:
         grasp = self.source + [0, 0, self.task_cfg["grasp_height"]]
         place = self.dest + [0, 0, self.task_cfg["grasp_height"]]
         up = np.array([0, 0, self.task_cfg["approach_height"]])
-        home = np.array([self.task_cfg["home_x_offset"], self.source[1],
-                         grasp[2] + self.task_cfg["home_clearance"]])
+        home = np.asarray(self.workspace["targets"]["home"], float)
         return {
             "home": home,
             "source_approach": grasp + up,
