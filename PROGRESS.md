@@ -6,7 +6,7 @@
 
 | WP | Title | Commit | Live-verified? |
 |----|-------|--------|----------------|
-| WP1 | Motion diagnostics | ff0596a | No |
+| WP1 | Motion diagnostics | a7c0036 | No |
 
 ## Blocked on human
 
