@@ -10,7 +10,7 @@ A code-first CoppeliaSim project for a fixed-position, single test-tube pick-and
 - Existing CoppeliaSim robot models will be evaluated and reused where suitable
 
 ## Project status
-**Prototype verified once:** CoppeliaSim Edu 4.11 connected through ZeroMQ Remote API v2. The UR5/RG2 prototype completed one fixed-pose pick-and-place run on 2026-12-24 with 0.1 mm measured placement error. The tube was parented to the gripper during transfer, so this is not a physics-based grasp or a repeatability result. Robot/gripper suitability and workcell dimensions are still provisional. The new preflight successfully loaded and validated the saved scene live; the updated full run path still needs an end-to-end check. See [PLAN.md](PLAN.md) for the implementation roadmap and acceptance gates.
+**Prototype status:** CoppeliaSim Edu 4.11 connected through ZeroMQ Remote API v2. The UR5/RG2 attachment-mode prototype completed two updated live cycles from the saved scene with 0.2 mm measured placement error each; the repeat exited cleanly and left simulation stopped. A fresh build and saved-scene preflight also passed. A controlled stop at `approach` now raises the expected task error, exits the Python process, and leaves the simulator stopped. This is not proof of a physics-based grasp or the project's 30-trial repeatability target. Robot/gripper suitability and workcell dimensions remain provisional. See [PLAN.md](PLAN.md) for the implementation roadmap and acceptance gates.
 
 ## Quick start
 1. Install CoppeliaSim and open it once.
@@ -54,6 +54,6 @@ The default run and `--preflight` load `simulation/scenes/LabForge.ttt`, replaci
 The dimensions in `config/` are provisional placeholders, not measured specifications. Replace them when the actual tube and rack dimensions are known.
 
 ## Prototype verification
-The live attachment-mode cycle passed once. Do not interpret it as proof of contact grasping, collision safety, or repeatability. The current placement check allows 15 mm; the project target remains under 5 mm and must be enforced as part of the planned verification work.
+Two updated attachment-mode cycles completed with 0.2 mm measured placement error each. This is not proof of contact grasping, collision safety, or the 30-trial repeatability target. The current runtime placement check allows 15 mm; the project target remains under 5 mm.
 
-Offline check (fake simulator, no physics): `python -m tests.test_pick_and_place`
+Run the offline test set (fake simulator, no physics): `python -m tests.test_pick_and_place`

@@ -29,6 +29,14 @@ JAW_PATH = "/RG2/rightJoint/rightLink/rightJoint/rightLink/openCloseJoint"
 TCP_PATH = "/RG2/attachPoint"
 ANCHOR_PATH = "/WorldAnchor"
 MODEL_ROOTS = ("/UR5", "/RG2")
+BUILD_OBJECT_PATHS = (
+    *MODEL_ROOTS,
+    ANCHOR_PATH,
+    "/Table",
+    "/SourcePad",
+    "/DestinationPad",
+    "/TestTube",
+)
 REQUIRED_OBJECT_PATHS = (
     *MODEL_ROOTS,
     "/UR5/Script",
@@ -142,7 +150,7 @@ class Cell:
 
     def build(self):
         existing = [
-            path for path in MODEL_ROOTS
+            path for path in BUILD_OBJECT_PATHS
             if _scene_object_or_none(self.scene, path) is not None
         ]
         if existing:
@@ -221,6 +229,8 @@ class Cell:
         self.scene._call(self.scene.handle, "setIntProperty", "signal.RG2_open",
                          1 if position < self.jaw_target else 0)
         self.sim.self.step()
+        if int(self.scene.simulation.state) == 0:
+            raise RuntimeError("CoppeliaSim stopped during task execution.")
 
     def command(self, q):
         for joint, value in zip(self.joints, q):
@@ -348,6 +358,7 @@ def main(argv: Sequence[str] | None = None):
 
     client = ZMQRemoteAPI(host=host, broker_port=broker_port)
     sim.Object._callMethod = client.call
+    start_attempted = False
     try:
         if int(sim.scene.simulation.state) != 0:
             raise RuntimeError("Stop the CoppeliaSim simulation before using LabForge.")
@@ -377,16 +388,17 @@ def main(argv: Sequence[str] | None = None):
 
         cell.disable_script("/UR5/Script")
         sim.self.setStepping(True)
+        start_attempted = True
         sim.scene.simulation.start()
         sim.self.step()
         cell.build_arm()
         cell.command(cell.q)
         cell.run()
-        input("Press Enter to stop the simulation...")
         return 0
     finally:
         try:
-            stop_if_running(sim)
+            if start_attempted:
+                stop_if_running(sim)
         finally:
             client.cleanup()
 

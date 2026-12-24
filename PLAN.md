@@ -728,7 +728,7 @@ The prototype already connects to CoppeliaSim and completes one fixed-pose trans
 | Phase | Work package | Exit gate |
 |---|---|---|
 | 0. Scope and baseline | Confirm the v1 goal, physical dimensions, reference frames, and acceptance definition. Preserve the current live run as an attachment-mode baseline. | Inputs and acceptance criteria are recorded; placeholder measurements are clearly labeled. |
-| 1. Reproducible scene lifecycle | Define supported build/run modes; add preflight for endpoint, scene state, required objects, and duplicate models; make reset and cleanup predictable. | A fresh build and a repeat run both work without manual scene cleanup or duplicate-object failure. |
+| 1. Reproducible scene lifecycle | Define supported build/run modes; add preflight for endpoint, scene state, required objects, and duplicate models; make reset and cleanup predictable. | A fresh build and repeat run work without manual scene cleanup; known workcell conflicts reject before mutation; cleanup is verified on failure. |
 | 2. Workcell and robot integration | Validate UR5 joint paths/limits, tool frame, mounting orientation, reach, fixtures, and tube geometry. Move runtime-critical paths and parameters into validated configuration. | A saved scene passes preflight; home, source, and destination targets are reachable and verified in the simulator. |
 | 3. Motion and task reliability | Separate task sequencing from simulator calls; define explicit task states and failure recovery; test IK, trajectory continuity, safe heights, and collision checks. | Unit/integration tests pass and the robot can execute the fixed path with no unintended collision. |
 | 4. Gripper and physics grasp | Investigate RG2 asymmetry and collision observations. Retain attachment mode only as an explicit baseline; implement a dynamic tube and contact-based grasp, or document and validate a replacement gripper. | The tube stays held through lift/transfer using contact only, with no parent/reparent shortcut. |
@@ -743,10 +743,10 @@ The first implementation increment is Phase 1:
 
 1. Specify whether the application builds a scene from blank or runs a prepared scene; avoid an ambiguous mixture.
 2. Make preflight report the connected endpoint, simulation state, scene identity, and missing/duplicate required objects before motion.
-3. Ensure the chosen run mode can be repeated after the script saves `LabForge.ttt`; currently the builder rejects an existing `/UR5` or `/RG2`.
+3. Ensure build mode rejects every workcell object path it would create before changing the scene, not just existing robot models.
 4. Test success and failure cleanup, including an interrupted run, without silently leaving the simulation active.
 
-**Implementation status:** `src.pick_and_place` now has explicit `--build-scene` and `--preflight` modes. The default run reloads the saved scene before execution, and preflight checks required object paths without starting motion. Offline tests and live saved-scene preflight pass. The updated full run path and interruption cleanup still need validation before Phase 1 is complete.
+**Implementation status:** Phase 1 gates are met. `src.pick_and_place` has explicit `--build-scene` and `--preflight` modes; the default run reloads the saved scene, validates required paths, executes the attachment-mode transfer, and stops simulation on exit. A fresh build, saved-scene preflight, and two transfer cycles passed live; both cycles measured 0.2 mm placement error. A controlled stop at `approach` originally exposed that stepping returned normally after simulation stopped. `Cell.step()` now detects the stopped state and raises; the live retest exited with that expected error and the simulator reached state 0. Offline regression tests cover the guard and `main()` cleanup, and the module test command covers all ten cases.
 
 Do not begin camera perception or real-hardware control in this milestone. They are optional follow-on projects after fixed-pose simulation passes the gates above.
 
@@ -801,12 +801,12 @@ This keeps debugging local: a failed task can be traced to connection, scene map
 |---|---|
 | Simulator/API | CoppeliaSim Edu 4.11 and Remote API v2 connection/synchronized stepping were tested. |
 | Robot/gripper assets | UR5 and RG2 were audited and used by the prototype; final suitability and RG2 contact behavior remain open. |
-| Prototype scene | `--build-scene` builds and saves `simulation/scenes/LabForge.ttt`; live `--preflight` loaded and validated the saved scene. The updated full run path is not yet live-tested. |
-| Fixed-pose transfer | One live end-to-end attachment-mode run passed on 2026-12-24 with 0.1 mm measured placement error. This does not establish contact grasping or repeatability. |
+| Prototype scene | A fresh `--build-scene` and subsequent saved-scene preflight passed live. The builder rejects existing workcell paths before adding models. |
+| Fixed-pose transfer | The prior live run measured 0.1 mm. The updated saved-scene run completed twice with 0.2 mm placement error each; the repeat exited cleanly and left simulation stopped. Both use attachment mode and do not establish a physics grasp or 30-trial repeatability. |
 | Robot motion/IK | Implemented in the prototype; broader unit, collision, and path-safety validation remains. |
 | Gripper | RG2 signal control is used; the tube is attached to the gripper. A physics-based grasp has not been demonstrated. |
 | Configuration | Workspace and tube YAML exist, but values are provisional and several robot details remain hardcoded. |
-| Tests | A fake-simulator full-sequence test exists. A repeated live test and acceptance report are not yet implemented. |
+| Tests | The documented module command runs all ten fake-simulator and lifecycle tests. Live interruption cleanup passed after the stopped-state guard was added. An automated repeated live test and acceptance report are not yet implemented. |
 | Application interface | Prototype is launched as a Python module; the planned doctor/status/run CLI is not implemented. |
 | Documentation | README and this roadmap distinguish the prototype from the physics-based goal; other architecture notes still need reconciliation. |
 
