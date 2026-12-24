@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+
+import numpy as np
+
+
+GRASP_ORIENTATION_TOLERANCE_DEGREES = 5.0
 
 
 class ContactGraspError(RuntimeError):
@@ -83,6 +89,72 @@ def verify_contact_grasp(evidence: ContactEvidence):
             missing.append("right")
         raise ContactGraspError("Bilateral finger contact is missing: " + ", ".join(missing))
     return evidence
+
+
+def verify_grasp_pose(
+    reference_relative_pose,
+    current_relative_pose,
+    tolerance_mm=3.0,
+    orientation_tolerance_degrees=GRASP_ORIENTATION_TOLERANCE_DEGREES,
+):
+    """Reject tube/TCP drift over the supplied limits (3 mm and 5 degrees by default)."""
+    reference = _pose_vector(reference_relative_pose, "reference")
+    current = _pose_vector(current_relative_pose, "current")
+    translation_limit = _positive_tolerance(tolerance_mm, "translation tolerance")
+    orientation_limit = _positive_tolerance(
+        orientation_tolerance_degrees, "orientation tolerance"
+    )
+
+    translation_drift_mm = float(np.linalg.norm(current[:3] - reference[:3]) * 1000.0)
+    reference_quaternion = _unit_quaternion(reference[3:], "reference")
+    current_quaternion = _unit_quaternion(current[3:], "current")
+    quaternion_dot = abs(float(np.dot(reference_quaternion, current_quaternion)))
+    rotation_drift_degrees = math.degrees(
+        2.0 * math.acos(min(1.0, quaternion_dot))
+    )
+    if translation_drift_mm > translation_limit:
+        raise ContactGraspError(
+            f"Grasp pose translation drift {translation_drift_mm:.3f} mm exceeds "
+            f"{translation_limit:.3f} mm"
+        )
+    if rotation_drift_degrees > orientation_limit:
+        raise ContactGraspError(
+            f"Grasp pose rotation drift {rotation_drift_degrees:.3f} degrees exceeds "
+            f"{orientation_limit:.3f} degrees"
+        )
+    return {
+        "translation_drift_mm": translation_drift_mm,
+        "rotation_drift_degrees": rotation_drift_degrees,
+    }
+
+
+def _pose_vector(value, label):
+    try:
+        pose = np.asarray(value, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ContactGraspError(f"{label.capitalize()} grasp pose is invalid") from exc
+    if pose.shape != (7,) or not np.isfinite(pose).all():
+        raise ContactGraspError(
+            f"{label.capitalize()} grasp pose must contain seven finite values"
+        )
+    return pose
+
+
+def _unit_quaternion(value, label):
+    norm = float(np.linalg.norm(value))
+    if not math.isfinite(norm) or norm < 1e-12:
+        raise ContactGraspError(f"{label.capitalize()} grasp-pose quaternion has zero norm")
+    return value / norm
+
+
+def _positive_tolerance(value, label):
+    try:
+        tolerance = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ContactGraspError(f"{label.capitalize()} must be a positive finite number") from exc
+    if not math.isfinite(tolerance) or tolerance <= 0.0:
+        raise ContactGraspError(f"{label.capitalize()} must be a positive finite number")
+    return tolerance
 
 
 def verify_released(evidence: ContactEvidence):

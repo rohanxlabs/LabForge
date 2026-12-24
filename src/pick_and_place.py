@@ -10,8 +10,13 @@ Build from an empty scene once, then run or preflight the saved LabForge scene:
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+import json
 import os
 import re
+import sys
+import time
+import traceback
 from pathlib import Path
 from typing import Sequence
 
@@ -22,9 +27,16 @@ from .kinematics import Arm, quat_to_matrix, rotation_error_degrees
 from .configuration import ROOT, load_configuration
 from .robot_validation import validate_joint_snapshot
 from .task_controller.state_machine import TaskState, TaskStateMachine
-from .task_controller.contact_grasp import read_contact_evidence, verify_contact_grasp, verify_released
+from .task_controller.contact_grasp import (
+    GRASP_ORIENTATION_TOLERANCE_DEGREES,
+    read_contact_evidence,
+    verify_contact_grasp,
+    verify_grasp_pose,
+    verify_released,
+)
 from .trial_results import (
     TrialRecorder,
+    aggregate_trials,
     new_trial_record,
     record_tube_measurement,
     sha256_file,
@@ -34,6 +46,11 @@ from .trial_results import (
 DEFAULT_CONFIG = load_configuration()
 OBJECTS = DEFAULT_CONFIG["scene"]["objects"]
 JOINT_PATHS = OBJECTS["robot_joint_paths"]
+ROBOT_LINK_PATHS = (
+    f"{OBJECTS['robot_root']}/link1_visible",
+    *(f"{path}/link/link{index + 2}_visible"
+      for index, path in enumerate(JOINT_PATHS)),
+)
 FLANGE_PATH = OBJECTS["flange"]
 JAW_PATH = OBJECTS["gripper_jaw"]
 TCP_PATH = OBJECTS["gripper_tcp"]
@@ -50,6 +67,7 @@ BUILD_OBJECT_PATHS = (
 REQUIRED_OBJECT_PATHS = (
     *MODEL_ROOTS,
     OBJECTS["robot_script"],
+    *ROBOT_LINK_PATHS,
     *JOINT_PATHS,
     FLANGE_PATH,
     OBJECTS["gripper_script"],
@@ -166,12 +184,41 @@ def parse_args(argv: Sequence[str] | None = None):
         action="store_true",
         help="run empty-tool source approach and retreat without actuating the gripper",
     )
+    modes.add_argument(
+        "--trials",
+        type=_positive_int,
+        metavar="N",
+        help="run N reset-isolated full-task trials and enforce the repeatability gate",
+    )
+    parser.add_argument(
+        "--inject-failure",
+        choices=("missing-object", "unreachable-target", "timeout"),
+        help="offline fake-backend test hook; never runs against a live CoppeliaSim API",
+    )
+    parser.add_argument(
+        "--verbose-motion",
+        action="store_true",
+        help="print seed, IK, predicted TCP, and measured joint diagnostics for each point-to-point move",
+    )
     parser.add_argument(
         "--scene-file",
         type=Path,
         help="override the configured scene path; relative paths are resolved from the project root",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.inject_failure and args.trials is None:
+        parser.error("--inject-failure requires --trials")
+    return args
+
+
+def _positive_int(value):
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
 
 
 def stop_if_running(sim):
@@ -180,11 +227,57 @@ def stop_if_running(sim):
         sim.scene.simulation.stop()
 
 
+def start_simulation(sim):
+    print("[simulation] startSimulation BEGIN")
+    try:
+        sim.scene.simulation.start()
+    except BaseException as exc:
+        print(
+            f"[simulation] startSimulation FAIL; category="
+            f"{classify_runtime_failure(exc)}; {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        raise
+    print(
+        f"[simulation] startSimulation RETURN; "
+        f"state={int(sim.scene.simulation.state)}"
+    )
+
+
+def classify_runtime_failure(error, simulation_state=None):
+    message = str(error).lower()
+    if isinstance(error, TimeoutError) or "timed out" in message or "timeout" in message:
+        return "ZMQ/Remote API timeout"
+    if "lua" in message or ("script" in message and "error" in message):
+        return "CoppeliaSim Lua/script error"
+    if simulation_state == 0 and "stop" in message:
+        return "CoppeliaSim already stopped"
+    if "remote api" in message or "zmq" in message:
+        return "Remote API failure (possible blocked/disconnected call)"
+    return "Python/runtime failure"
+
+
+def load_audited_joint_position_snapshot(robot_cfg):
+    inventory_path = Path(robot_cfg["limits_source"])
+    if not inventory_path.is_absolute():
+        inventory_path = ROOT / inventory_path
+    with inventory_path.open("r", encoding="utf-8") as handle:
+        inventory = json.load(handle)
+    positions_by_path = {
+        joint["path"]: float(joint["current_position"])
+        for joint in inventory["model"]["joints"]
+    }
+    return np.asarray(
+        [positions_by_path[path] for path in robot_cfg["joint_paths"]], dtype=float
+    ), inventory_path
+
+
 class Cell:
     def __init__(self, sim, configuration=None):
         self.sim = sim
         self.scene = sim.scene
         self.configuration = configuration or DEFAULT_CONFIG
+        self.verbose_motion = False
         self.workspace = self.configuration["workspace"]
         self.tube_cfg = self.configuration["tube"]["test_tube"]
         self.task_cfg = self.configuration["task"]["task"]
@@ -192,6 +285,11 @@ class Cell:
         self.objects = self.configuration["scene"]["objects"]
         self.models = self.configuration["models"]
         self.robot_cfg = self.configuration["robot"]["robot"]
+        self.robot_link_paths = (
+            f"{self.objects['robot_root']}/link1_visible",
+            *(f"{path}/link/link{index + 2}_visible"
+              for index, path in enumerate(self.objects["robot_joint_paths"])),
+        )
         self.table_z = self.workspace["robot"]["base_position"][2]
         self.jaw_target = self.task_cfg["jaw_open_position"]
         self.model_roots = (self.objects["robot_root"], self.objects["gripper_root"])
@@ -206,6 +304,7 @@ class Cell:
         self.required_object_paths = (
             *self.model_roots,
             self.objects["robot_script"],
+            *self.robot_link_paths,
             *self.objects["robot_joint_paths"],
             self.objects["flange"],
             self.objects["gripper_script"],
@@ -223,6 +322,10 @@ class Cell:
         self.task_state = TaskStateMachine()
         self.collision_observations = []
         self.grasp_observations = []
+        self.grasp_reference_relative_pose = None
+        self._runtime_stage = "setup"
+        self._last_collision_result = {"status": "not queried"}
+        self._last_simulation_state = None
         self.step_index = 0
         self.trial_recorder = None
         self.current_task_stage = "task_setup"
@@ -403,6 +506,10 @@ class Cell:
         self.arm = Arm(
             [p[:3] for p in poses], [quat_to_matrix(p[3:])[:, 2] for p in poses],
             tcp[:3], tcp_rotation, self.q, self.bounds[:, 0], self.bounds[:, 1])
+        self.ur5_link_shapes = [
+            (index, path, self.scene.getObject(path))
+            for index, path in enumerate(self.robot_link_paths, start=1)
+        ]
         self.collision_objects = [
             (path, self.scene.getObject(path)) for path in (
                 self.objects["table"], self.objects["source_fixture"],
@@ -413,6 +520,26 @@ class Cell:
             frozenset((int(self.left_finger.handle), int(self.tube.handle))),
             frozenset((int(self.right_finger.handle), int(self.tube.handle))),
         }
+
+    def report_robot_binding(self):
+        self._runtime_log(
+            f"UR5 bound: path={self.objects['robot_root']}; "
+            f"handle={int(self.ur5.handle)}; joint_count={len(self.joints)}"
+        )
+        for path, joint in zip(self.joint_paths, self.joints):
+            self._runtime_log(
+                f"UR5 joint binding: path={path}; handle={int(joint.handle)}; "
+                f"position_rad={float(joint.joint.position):.12g}"
+            )
+        visible_shapes = []
+        for _index, path, shape in self.ur5_link_shapes:
+            visible = bool(shape.visible)
+            visible_shapes.append(visible)
+            self._runtime_log(
+                f"UR5 shape binding: path={path}; handle={int(shape.handle)}; visible={visible}"
+            )
+        if not any(visible_shapes):
+            raise RuntimeError("No audited UR5 link shape is visible in the loaded scene")
 
     def measured_joint_positions(self):
         positions = np.asarray(
@@ -451,9 +578,46 @@ class Cell:
             f"last maximum change was {max_change:.9g} rad."
         )
 
+    def _runtime_log(self, message):
+        print(f"[runtime-diagnostic] {message}")
+
+    def _log_audit_joint_comparison(self, label, measured, audited):
+        delta = np.asarray(measured, float) - np.asarray(audited, float)
+        self._runtime_log(f"{label} measured q rad: {np.asarray(measured).tolist()}")
+        self._runtime_log(f"{label} audit-scene snapshot q rad: {np.asarray(audited).tolist()}")
+        self._runtime_log(f"{label} measured-minus-audit q rad: {delta.tolist()}")
+        self._runtime_log(
+            f"{label} max deviation from audit-scene snapshot: "
+            f"{float(np.max(np.abs(delta))):.12g} rad "
+            "(snapshot is not an approved home configuration)"
+        )
+
     def verify_kinematics_with_probe(self):
         start = self.measured_joint_positions()
         self.q = start.copy()
+        try:
+            audited_q, audit_path = load_audited_joint_position_snapshot(self.robot_cfg)
+            self._runtime_log(f"joint-position snapshot source: {audit_path}")
+            self._log_audit_joint_comparison("probe start", start, audited_q)
+        except Exception as exc:
+            audited_q = None
+            self._runtime_log(
+                f"could not load audited joint-position snapshot: "
+                f"{type(exc).__name__}: {exc}"
+            )
+
+        workspace_home = np.asarray(self.workspace["targets"]["home"], float)
+        runtime_home = np.asarray(self.configured_targets()["home"], float)
+        home_difference = runtime_home - workspace_home
+        self._runtime_log(f"workspace.yaml targets.home m: {workspace_home.tolist()}")
+        self._runtime_log(f"configured_targets() home m: {runtime_home.tolist()}")
+        self._runtime_log(f"runtime-minus-configured home m: {home_difference.tolist()}")
+        if not np.allclose(workspace_home, runtime_home, rtol=0, atol=1e-12):
+            raise RuntimeError(
+                "workspace.yaml targets.home disagrees with configured_targets(); "
+                "runtime motion refused"
+            )
+
         before_tcp = floats(self.tcp.getPose())[:3]
         before_prediction = self.arm.chain(start)[0]
         print(f"[kinematic-probe] starting joints rad: {start.tolist()}")
@@ -471,7 +635,13 @@ class Cell:
         probe_goal = start.copy()
         probe_goal[probe_joint] = probe_value
         print(f"[kinematic-probe] commanded goal rad: {probe_goal.tolist()}")
-        self.move_joints(probe_goal)
+        try:
+            self.move_joints(probe_goal, diagnostic_label="kinematic probe")
+        except BaseException as exc:
+            self._runtime_log(
+                f"kinematic probe failed: {classify_runtime_failure(exc, self._last_simulation_state)}"
+            )
+            raise
 
         measured_joints = self.measured_joint_positions()
         measured_tcp = floats(self.tcp.getPose())[:3]
@@ -494,16 +664,35 @@ class Cell:
                 f"TCP by {tcp_error * 1000:.1f} mm; limit is {tolerance * 1000:.1f} mm."
             )
 
-        self.move_joints(start)
-        self.hold_joints_until_stable("post-probe return")
+        self._runtime_log("returning to captured startup joint configuration")
+        self.move_joints(start, diagnostic_label="post-probe return")
+        returned_joints = self.hold_joints_until_stable("post-probe return")
+        if audited_q is not None:
+            self._log_audit_joint_comparison("probe return", returned_joints, audited_q)
         self.build_arm()
         self.validate_targets()
 
     def initialize_runtime_motion(self):
-        self.hold_joints_until_stable()
-        self.build_arm()
-        self.validate_targets()
-        self.verify_kinematics_with_probe()
+        stages = (
+            ("startup joint hold", self.hold_joints_until_stable),
+            ("build arm model", self.build_arm),
+            ("validate configured targets", self.validate_targets),
+            ("kinematic probe and return", self.verify_kinematics_with_probe),
+        )
+        for label, action in stages:
+            self._runtime_stage = label
+            self._runtime_log(f"stage BEGIN: {label}")
+            try:
+                action()
+            except BaseException as exc:
+                self._runtime_log(
+                    f"stage FAIL: {label}; category="
+                    f"{classify_runtime_failure(exc, self._last_simulation_state)}; "
+                    f"error={type(exc).__name__}: {exc}"
+                )
+                raise
+            self._runtime_log(f"stage PASS: {label}")
+        self._runtime_stage = "ready"
 
     def configure_contact_geometry(self):
         """Enable configured prototype dynamics and finger contact surfaces."""
@@ -530,19 +719,58 @@ class Cell:
         return evidence
 
     def verify_grasp(self):
-        return verify_contact_grasp(self.grasp_evidence())
+        verified = verify_contact_grasp(self.grasp_evidence())
+        if self.task_state.state is TaskState.GRASP:
+            if self.grasp_reference_relative_pose is None:
+                self.capture_grasp_reference_pose()
+        elif self.task_state.state in {
+            TaskState.LIFT, TaskState.DESTINATION_APPROACH, TaskState.LOWER,
+        }:
+            if self.grasp_reference_relative_pose is None:
+                raise ContactGraspError(
+                    "Grasp relative-pose reference was not captured during GRASP"
+                )
+            drift = verify_grasp_pose(
+                self.grasp_reference_relative_pose,
+                self.tube_pose_in_tcp_frame(),
+                tolerance_mm=3.0,
+                orientation_tolerance_degrees=GRASP_ORIENTATION_TOLERANCE_DEGREES,
+            )
+            self.grasp_observations[-1].update(drift)
+        return verified
+
+    def tube_pose_in_tcp_frame(self):
+        try:
+            pose = floats(self.tube.getPose({"relativeToObject": self.tcp.handle}))
+        except Exception as exc:
+            raise ContactGraspError(
+                f"Could not read tube pose relative to TCP: {exc}"
+            ) from exc
+        verify_grasp_pose(pose, pose)
+        return pose
+
+    def capture_grasp_reference_pose(self):
+        if self.task_state.state is not TaskState.GRASP:
+            raise ContactGraspError(
+                "Grasp relative-pose reference can only be captured in GRASP"
+            )
+        self.grasp_reference_relative_pose = self.tube_pose_in_tcp_frame().copy()
+        return self.grasp_reference_relative_pose
 
     def verify_release(self):
         return verify_released(self.grasp_evidence())
 
     def close_until_contact(self):
         """Close through the embedded RG2 script and stop the close sequence on bilateral contact."""
+        self.grasp_reference_relative_pose = None
         self.jaw_target = self.task_cfg["jaw_hold_position"]
         for _ in range(self.task_cfg["jaw_settle_max_steps"]):
             self.step()
             evidence = self.grasp_evidence()
             if evidence.bilateral_contact:
                 verified = verify_contact_grasp(evidence)
+                if self.grasp_reference_relative_pose is None:
+                    self.capture_grasp_reference_pose()
                 print("Bilateral dynamic tube contact detected; RG2 script remains sole joint writer")
                 return verified
         raise RuntimeError("RG2 closed to its configured step limit without bilateral tube contact")
@@ -551,13 +779,105 @@ class Cell:
     def step(self):
         position = float(self.jaw.joint.position)
         # The RG2 child script is the only joint writer; this signal selects open or close.
-        self.scene._call(self.scene.handle, "setIntProperty", self.task_cfg["jaw_open_signal"],
-                         1 if position < self.jaw_target else 0)
-        self.sim.self.step()
+        diagnostics = (
+            getattr(self, "verbose_motion", False)
+            or getattr(self, "_runtime_stage", "").startswith("kinematic probe")
+            or getattr(self, "_active_motion_diagnostic_label", None) is not None
+        )
+        if diagnostics:
+            self._runtime_log("remote API call BEGIN: setIntProperty jaw signal")
+        try:
+            self.scene._call(
+                self.scene.handle, "setIntProperty", self.task_cfg["jaw_open_signal"],
+                1 if position < self.jaw_target else 0,
+            )
+        except BaseException as exc:
+            if diagnostics:
+                self._runtime_log(
+                    f"remote API call FAIL: setIntProperty; "
+                    f"category={classify_runtime_failure(exc, self._last_simulation_state)}; "
+                    f"error={type(exc).__name__}: {exc}"
+                )
+            raise
+        if diagnostics:
+            self._runtime_log("remote API call RETURN: setIntProperty jaw signal")
+        if diagnostics:
+            self._runtime_log(f"remote API call BEGIN: sim.self.step at step {self.step_index + 1}")
+        step_started = time.monotonic()
+        try:
+            self.sim.self.step()
+        except BaseException as exc:
+            if diagnostics:
+                self._runtime_log(
+                    f"remote API call FAIL: sim.self.step after "
+                    f"{time.monotonic() - step_started:.6f}s; "
+                    f"category={classify_runtime_failure(exc, self._last_simulation_state)}; "
+                    f"error={type(exc).__name__}: {exc}"
+                )
+            raise
         self.step_index += 1
-        if int(self.scene.simulation.state) == 0:
+        if diagnostics:
+            self._runtime_log(
+                f"remote API call RETURN: sim.self.step after "
+                f"{time.monotonic() - step_started:.6f}s"
+            )
+        try:
+            self._last_simulation_state = int(self.scene.simulation.state)
+        except BaseException as exc:
+            self._last_collision_result = {
+                "status": "not queried; simulation state read failed",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            if diagnostics:
+                self._runtime_log(
+                    f"simulation state query FAIL: category="
+                    f"{classify_runtime_failure(exc)}; {type(exc).__name__}: {exc}"
+                )
+            raise
+        if diagnostics:
+            self._runtime_log(
+                f"simulation state after step: {self._last_simulation_state}"
+            )
+        if self._last_simulation_state == 0:
+            self._last_collision_result = {
+                "status": "not queried; CoppeliaSim reported stopped",
+                "simulation_state": self._last_simulation_state,
+            }
+            if diagnostics:
+                self._runtime_log("CoppeliaSim stopped before the collision query")
             raise RuntimeError("CoppeliaSim stopped during task execution.")
-        self.check_collisions()
+        try:
+            collision_started = time.monotonic()
+            if diagnostics:
+                self._runtime_log("remote API calls BEGIN: collision queries")
+            collision_events = self.check_collisions()
+            collided = [
+                (event["moving_model"], event["obstacle"], event["handles"])
+                for event in collision_events if event["collided"]
+            ]
+            self._last_collision_result = {
+                "status": "checked",
+                "collisions": collided,
+                "query_count": len(collision_events),
+            }
+            if diagnostics:
+                self._runtime_log(
+                    f"collision queries RETURN after "
+                    f"{time.monotonic() - collision_started:.6f}s; "
+                    f"result={self._last_collision_result}"
+                )
+        except BaseException as exc:
+            self._last_collision_result = {
+                "status": "collision query failed",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            if diagnostics:
+                self._runtime_log(
+                    f"collision query FAIL: category="
+                    f"{classify_runtime_failure(exc, self._last_simulation_state)}; "
+                    f"error={type(exc).__name__}: {exc}"
+                )
+            raise
         if self.task_state.state in {
             TaskState.LIFT, TaskState.DESTINATION_APPROACH, TaskState.LOWER,
         }:
@@ -566,40 +886,102 @@ class Cell:
     def check_collisions(self):
         observations = []
         try:
+            for index, (first_link_index, first_path, first_shape) in enumerate(
+                self.ur5_link_shapes
+            ):
+                for second_link_index, second_path, second_shape in self.ur5_link_shapes[index + 1:]:
+                    if abs(first_link_index - second_link_index) <= 1:
+                        continue
+                    observations.append(self._query_and_record_collision(
+                        first_path, second_path, first_shape, second_shape,
+                        collision_kind="UR5 non-adjacent self-collision",
+                    ))
+
+            for _link_index, path, shape in self.ur5_link_shapes:
+                for obstacle_path, obstacle in self.collision_objects:
+                    if obstacle_path == self.objects["table"]:
+                        observations.append(self._query_and_record_collision(
+                            path, obstacle_path, shape, obstacle,
+                            collision_kind="UR5 link/table collision",
+                        ))
+
+            observations.append(self._query_and_record_collision(
+                self.objects["robot_root"], self.objects["gripper_root"],
+                self.ur5, self.gripper,
+                collision_kind="UR5/RG2 inter-model collision",
+            ))
+
             moving_models = ((self.objects["robot_root"], self.ur5),
                              (self.objects["gripper_root"], self.gripper))
             for moving_path, moving_model in moving_models:
                 for path, obstacle in self.collision_objects:
-                    collided, handles = moving_model.checkCollision(obstacle.handle)
-                    collided = bool(collided)
-                    event = {"moving_model": moving_path, "obstacle": path,
-                             "collided": collided,
-                             "handles": ([int(getattr(handle, "handle", handle))
-                                          for handle in handles] if collided else []),
-                             "expected_contact": False}
-                    observations.append(event)
-                    self.collision_observations.append(event)
-                    if collided:
-                        is_expected_contact = self.is_expected_grasp_contact(
-                            moving_path, path, event["handles"]
-                        )
-                        event["expected_contact"] = is_expected_contact
-                        if is_expected_contact:
-                            continue
-                        raise RuntimeError(
-                            f"Unexpected collision between {moving_path} and {path}: "
-                            f"{event['handles']}"
-                        )
+                    observations.append(self._query_and_record_collision(
+                        moving_path, path, moving_model, obstacle
+                    ))
         except RuntimeError:
             raise
         except Exception as exc:
             raise RuntimeError(f"Collision query failed; motion stopped: {exc}") from exc
         return observations
 
+    def _query_and_record_collision(
+        self, moving_path, obstacle_path, moving_object, obstacle, collision_kind=None
+    ):
+        collided, returned_handles = moving_object.checkCollision(obstacle.handle)
+        collided = bool(collided)
+        handles = (
+            [int(getattr(handle, "handle", handle)) for handle in returned_handles]
+            if collided else []
+        )
+        whitelist_entry = (
+            self.collision_whitelist_entry(
+                moving_path, obstacle_path, moving_object, obstacle, handles
+            )
+            if collided else None
+        )
+        event = {
+            "moving_model": moving_path,
+            "obstacle": obstacle_path,
+            "collided": collided,
+            "handles": handles,
+            "expected_contact": whitelist_entry is not None,
+            "whitelist_entry": whitelist_entry,
+            "collision_kind": collision_kind,
+        }
+        self.collision_observations.append(event)
+        if collided and whitelist_entry is None:
+            detail = collision_kind or "Unexpected collision"
+            raise RuntimeError(f"{detail} between {moving_path} and {obstacle_path}: {handles}")
+        return event
+
+    def collision_whitelist_entry(
+        self, moving_path, obstacle_path, moving_object, obstacle, handles
+    ):
+        if self.is_expected_mounting_contact(
+            moving_path, obstacle_path, moving_object, obstacle, handles
+        ):
+            return "ur5_base_table_mount"
+        if self.is_expected_grasp_contact(moving_path, obstacle_path, handles):
+            return "rg2_finger_test_tube_contact"
+        return None
+
+    def is_expected_mounting_contact(
+        self, moving_path, obstacle_path, moving_object, obstacle, handles
+    ):
+        return (
+            moving_path in (
+                self.objects["robot_root"],
+                self.robot_link_paths[0],
+            )
+            and obstacle_path == self.objects["table"]
+            and frozenset(int(handle) for handle in handles)
+            == frozenset((int(moving_object.handle), int(obstacle.handle)))
+        )
+
     def is_expected_grasp_contact(self, moving_path, obstacle_path, handles):
         grasp_contact_states = {
             TaskState.GRASP, TaskState.LIFT, TaskState.DESTINATION_APPROACH,
-            TaskState.LOWER, TaskState.RELEASE,
+            TaskState.LOWER,
         }
         return (
             obstacle_path == self.objects.get("test_tube")
@@ -612,7 +994,7 @@ class Cell:
         for joint, value in zip(self.joints, q):
             joint.joint.targetPosition = float(value)
 
-    def move_joints(self, q_goal, speed=None):
+    def move_joints(self, q_goal, speed=None, diagnostic_label=None):
         """Quintic joint-space move with zero start and end velocity."""
         speed = self.task_cfg["joint_speed"] if speed is None else speed
         q_goal = np.asarray(q_goal, float)
@@ -630,11 +1012,108 @@ class Cell:
                        float(np.max(1.875 * delta / velocity_limits)),
                        float(np.max(np.sqrt(5.774 * delta / acceleration_limits))))
         steps = int(np.ceil(duration / float(self.scene.simulation.timeStep)))
-        for i in range(1, steps + 1):
-            s = i / steps
-            self.command(start + (q_goal - start) * (10 * s**3 - 15 * s**4 + 6 * s**5))
-            self.step()
+        if diagnostic_label is not None:
+            self._active_motion_diagnostic_label = diagnostic_label
+            self._runtime_log(
+                f"{diagnostic_label} BEGIN: q_seed={start.tolist()}; "
+                f"q_goal={q_goal.tolist()}; steps={steps}; duration={duration:.6f}s"
+            )
+        try:
+            for i in range(1, steps + 1):
+                s = i / steps
+                commanded = start + (q_goal - start) * (10 * s**3 - 15 * s**4 + 6 * s**5)
+                self.command(commanded)
+                try:
+                    self.step()
+                except BaseException as exc:
+                    if diagnostic_label is not None:
+                        self._log_motion_step(
+                            diagnostic_label, i, steps, start, q_goal, commanded, exc
+                        )
+                    raise
+                if diagnostic_label is not None:
+                    self._log_motion_step(
+                        diagnostic_label, i, steps, start, q_goal, commanded
+                    )
+        finally:
+            if diagnostic_label is not None:
+                self._active_motion_diagnostic_label = None
         self.q = np.array(q_goal, float)
+        if diagnostic_label is not None:
+            self._runtime_log(f"{diagnostic_label} PASS: commanded goal completed")
+
+    def _log_motion_step(
+        self, label, step_index, total_steps, q_seed, q_goal, q_commanded, error=None
+    ):
+        self._runtime_log(
+            f"{label} step {step_index}/{total_steps}: q_seed={np.asarray(q_seed).tolist()}; "
+            f"q_goal={np.asarray(q_goal).tolist()}; "
+            f"q_commanded={np.asarray(q_commanded).tolist()}"
+        )
+        try:
+            measured = self.measured_joint_positions()
+            tracking = measured - np.asarray(q_commanded, float)
+            predicted_commanded = self.arm.chain(q_commanded)[0]
+            predicted_measured = self.arm.chain(measured)[0]
+            measured_tcp = floats(self.tcp.getPose())[:3]
+            self._runtime_log(f"{label} step measured_q={measured.tolist()}")
+            self._runtime_log(f"{label} step tracking_error_rad={tracking.tolist()}")
+            self._runtime_log(
+                f"{label} step predicted_TCP_commanded_m={predicted_commanded.tolist()}"
+            )
+            self._runtime_log(
+                f"{label} step predicted_TCP_measured_joints_m={predicted_measured.tolist()}"
+            )
+            self._runtime_log(f"{label} step measured_TCP_m={measured_tcp.tolist()}")
+        except Exception as diagnostic_exc:
+            self._runtime_log(
+                f"{label} step state capture failed: "
+                f"{type(diagnostic_exc).__name__}: {diagnostic_exc}"
+            )
+        self._runtime_log(
+            f"{label} step collision_result={self._last_collision_result}"
+        )
+        if error is not None:
+            self._runtime_log(
+                f"{label} step STOP: category="
+                f"{classify_runtime_failure(error, self._last_simulation_state)}; "
+                f"{type(error).__name__}: {error}"
+            )
+
+    def _measured_joint_positions(self):
+        if not hasattr(self, "joints"):
+            return np.asarray([], float)
+        measured = []
+        for joint in self.joints:
+            joint_state = getattr(joint, "joint", joint)
+            value = getattr(joint_state, "position", None)
+            if value is None:
+                return np.asarray([], float)
+            measured.append(float(value))
+        return np.asarray(measured, float)
+
+    def _print_motion_diagnostics(self, expected, tolerance, position_error=None):
+        context = getattr(self, "_verbose_move_context", None)
+        if not self.verbose_motion or context is None:
+            return
+        context["diagnostics_printed"] = True
+        q_seed = np.asarray(context["q_seed"], float)
+        q_goal = np.asarray(context["q_goal"], float)
+        predicted_tcp = self.arm.chain(q_goal)[0]
+        measured = self._measured_joint_positions()
+        tracking_error = measured - q_goal if measured.size == q_goal.size else np.asarray([], float)
+        print(f"[verbose-motion] label: {context['label']}")
+        print(f"[verbose-motion] q_seed: {q_seed.tolist()}")
+        print(f"[verbose-motion] q_goal: {q_goal.tolist()}")
+        print(f"[verbose-motion] max|q_goal - q_seed|: {float(np.max(np.abs(q_goal - q_seed))):.12g} rad")
+        print(f"[verbose-motion] predicted TCP: {np.asarray(predicted_tcp, float).tolist()} m")
+        print(f"[verbose-motion] requested target position: {np.asarray(expected, float).tolist()} m")
+        print(f"[verbose-motion] measured joint positions: {measured.tolist()}")
+        print(f"[verbose-motion] per-joint tracking error measured-commanded: {tracking_error.tolist()} rad")
+        passed = position_error is not None and np.isfinite(position_error) and position_error < tolerance
+        print(f"[verbose-motion] final: {'PASS' if passed else 'FAIL'} "
+              f"(TCP position error={position_error if position_error is not None else 'unavailable'} m, "
+              f"tolerance={tolerance:.12g} m)")
 
     def settle(self, expected, tolerance=None, max_steps=None):
         tolerance = self.task_cfg["tcp_settle_tolerance"] if tolerance is None else tolerance
@@ -649,11 +1128,16 @@ class Cell:
                 orientation_error = rotation_error_degrees(
                     quat_to_matrix(pose[3:]), target_rotation
                 )
-                return {
+                result = {
                     "position_error_m": float(error),
                     "orientation_error_degrees": orientation_error,
                 }
+                if hasattr(self, "joints"):
+                    self.q = self.measured_joint_positions()
+                self._print_motion_diagnostics(expected, tolerance, float(error))
+                return result
             self.step()
+        self._print_motion_diagnostics(expected, tolerance, float(error))
         raise RuntimeError(f"Robot did not reach target; TCP error {error * 1000:.1f} mm")
 
     def solve(self, pos, seed=None, enforce_branch=False):
@@ -662,10 +1146,87 @@ class Cell:
                               max_branch_jump=(self.task_cfg["maximum_ik_branch_jump"]
                                                if enforce_branch else None))
 
+    def _log_branch_jump_rejection(self, label, position, q_seed, error):
+        self._runtime_log(
+            f"{label} branch rejection: {type(error).__name__}: {error}"
+        )
+        self._runtime_log(f"{label} q_seed rad: {q_seed.tolist()}")
+        try:
+            q_goal = np.asarray(self.solve(position, seed=q_seed, enforce_branch=False), float)
+        except Exception as diagnostic_exc:
+            self._runtime_log(
+                f"{label} unconstrained diagnostic IK failed: "
+                f"{type(diagnostic_exc).__name__}: {diagnostic_exc}"
+            )
+            return
+        deltas = q_goal - q_seed
+        limit = float(self.task_cfg["maximum_ik_branch_jump"])
+        self._runtime_log(f"{label} diagnostic q_goal rad: {q_goal.tolist()}")
+        self._runtime_log(f"{label} per-joint deltas rad: {deltas.tolist()}")
+        for index, delta in enumerate(deltas):
+            self._runtime_log(
+                f"{label} joint {index + 1} ({self.joint_paths[index]}) delta: "
+                f"{float(delta):.12g} rad"
+            )
+        exceedances = [
+            f"joint {index + 1} ({self.joint_paths[index]}): {delta:.12g} rad"
+            for index, delta in enumerate(deltas) if abs(float(delta)) > limit
+        ]
+        self._runtime_log(
+            f"{label} joints exceeding {limit:g} rad: "
+            f"{exceedances if exceedances else 'none'}"
+        )
+        self._runtime_log(
+            f"{label} predicted TCP at q_seed m: {self.arm.chain(q_seed)[0].tolist()}"
+        )
+        self._runtime_log(
+            f"{label} predicted TCP at diagnostic q_goal m: {self.arm.chain(q_goal)[0].tolist()}"
+        )
+        try:
+            measured_tcp = floats(self.tcp.getPose())[:3]
+            self._runtime_log(f"{label} measured TCP m: {measured_tcp.tolist()}")
+        except Exception as diagnostic_exc:
+            self._runtime_log(
+                f"{label} measured TCP unavailable: "
+                f"{type(diagnostic_exc).__name__}: {diagnostic_exc}"
+            )
+        self._runtime_log(
+            f"{label} requested target m: {np.asarray(position, float).tolist()}"
+        )
+        self._runtime_log(
+            f"{label} branch signature: not represented by the current Arm model"
+        )
+
     def move_to(self, label, pos):
         print(f"-> {label}")
-        self.move_joints(self.solve(pos, enforce_branch=False))
-        return self.settle(pos)
+        q_seed = np.asarray(self.q, float).copy()
+        try:
+            q_goal = np.asarray(self.solve(pos, seed=q_seed, enforce_branch=True), float)
+        except RuntimeError as exc:
+            if "IK branch jump exceeds" in str(exc):
+                self._log_branch_jump_rejection(label, pos, q_seed, exc)
+            raise
+        max_delta = float(np.max(np.abs(q_goal - q_seed)))
+        max_branch_jump = self.task_cfg["maximum_ik_branch_jump"]
+        if max_delta > max_branch_jump:
+            exc = RuntimeError(
+                f"IK branch jump exceeds {max_branch_jump:g} rad during {label}: "
+                f"{max_delta:.6g} rad"
+            )
+            self._log_branch_jump_rejection(label, pos, q_seed, exc)
+            raise exc
+        self._verbose_move_context = {"label": label, "q_seed": q_seed, "q_goal": q_goal}
+        try:
+            self.move_joints(q_goal)
+            return self.settle(pos)
+        except BaseException:
+            context = getattr(self, "_verbose_move_context", None)
+            if (self.verbose_motion and context is not None
+                    and not context.get("diagnostics_printed", False)):
+                self._print_motion_diagnostics(pos, self.task_cfg["tcp_settle_tolerance"])
+            raise
+        finally:
+            self._verbose_move_context = None
 
     def move_line(self, label, start, end, spacing=None):
         spacing = self.task_cfg["cartesian_spacing"] if spacing is None else spacing
@@ -840,12 +1401,235 @@ class Cell:
             raise
 
 
-def main(argv: Sequence[str] | None = None):
+def _trial_identity(sim, scene_path):
+    code_files = list((ROOT / "src").glob("*.py"))
+    code_files.extend((ROOT / "src" / "task_controller").glob("*.py"))
+    config_files = list((ROOT / "config").glob("*.yaml"))
+    try:
+        simulator_version = str(sim.app.version)
+    except Exception:
+        simulator_version = None
+    return {
+        "code_id": sha256_paths(code_files, ROOT),
+        "config_id": sha256_paths(config_files, ROOT),
+        "scene_id": sha256_file(scene_path),
+        "simulator_version": simulator_version,
+    }
+
+
+def _record_unexpected_collisions(cell, recorder):
+    for event in getattr(cell, "collision_observations", ()):
+        if event.get("collided") and not event.get("expected_contact"):
+            recorder.record_collision(event)
+
+
+def execute_trial(sim, configuration, scene_path, identity, trial_number,
+                  inject_failure=None, verbose_motion=False, results_directory="results"):
+    if inject_failure not in (None, "missing-object", "unreachable-target", "timeout"):
+        raise ValueError(f"Unknown offline failure injection mode: {inject_failure}")
+    record = new_trial_record(
+        code_id=identity["code_id"],
+        config_id=identity["config_id"],
+        scene_id=identity["scene_id"],
+        simulator_version=identity["simulator_version"],
+        reference_frame="world (provisional tube shape origin)",
+        reference_frame_approved=False,
+    )
+    recorder = TrialRecorder(record, results_directory)
+    cell = None
+    initial_tube_pose = None
+    expected_tube_pose = None
+    failure = None
+    failure_stage = None
+    completed = False
+
+    try:
+        print(f"[trial {trial_number}] reloading scene: {scene_path}")
+        recorder.begin_stage("scene_reset")
+        sim.app.loadScene(str(scene_path))
+        recorder.end_stage()
+        if int(sim.scene.simulation.state) != 0:
+            raise RuntimeError("The reloaded scene is not in a stopped state.")
+
+        cell = Cell(sim, configuration)
+        cell.verbose_motion = verbose_motion
+        cell.trial_recorder = recorder
+        cell.current_task_stage = "scene_bind"
+        if inject_failure == "missing-object":
+            raise RuntimeError("Injected missing-object failure (offline test hook).")
+
+        recorder.begin_stage("scene_bind")
+        cell.bind()
+        cell.build_arm()
+        if inject_failure == "unreachable-target":
+            cell.current_task_stage = "target_validation"
+            raise RuntimeError("Injected unreachable-target failure (offline test hook).")
+        cell.validate_targets()
+        cell.report_robot_binding()
+        recorder.end_stage()
+
+        cell.current_task_stage = "task_start"
+        cell.disable_script(configuration["scene"]["objects"]["robot_script"])
+        initial_tube_pose = floats(cell.tube.getPose()).tolist()
+        destination = cell.dest + [0, 0, cell.tube_cfg["length"] / 2]
+        expected_tube_pose = [*destination, *initial_tube_pose[3:]]
+        record["measurement"]["start_tube_pose_xyzw"] = initial_tube_pose
+        cell.configure_contact_geometry()
+        sim.self.setStepping(True)
+
+        recorder.begin_stage("task_start")
+        start_simulation(sim)
+        if inject_failure == "timeout":
+            cell.current_task_stage = "runtime_initialization"
+            raise TimeoutError("Injected timeout failure (offline test hook).")
+        cell.initialize_runtime_motion()
+        recorder.end_stage()
+
+        cell.current_task_stage = "task_run"
+        cell.run()
+        if cell.task_state.state is not TaskState.COMPLETE:
+            raise RuntimeError(
+                f"Task returned without completion (state={cell.task_state.state.value})."
+            )
+        completed = True
+    except BaseException as exc:
+        failure = exc
+        if cell is not None:
+            cell.task_state.fail(exc)
+            failure_stage = (
+                getattr(cell, "_runtime_stage", None)
+                or getattr(cell, "current_task_stage", None)
+                or "trial execution"
+            )
+        else:
+            failure_stage = "scene_reset"
+    finally:
+        try:
+            stop_if_running(sim)
+        except BaseException as cleanup_exc:
+            if failure is None:
+                failure = cleanup_exc
+                failure_stage = "cleanup"
+                completed = False
+            else:
+                failure = RuntimeError(
+                    f"{type(failure).__name__}: {failure}; simulator cleanup also failed: "
+                    f"{type(cleanup_exc).__name__}: {cleanup_exc}"
+                )
+                failure_stage = "cleanup"
+
+    if cell is not None:
+        try:
+            if initial_tube_pose is not None and expected_tube_pose is not None:
+                final_tube_pose = floats(cell.tube.getPose()).tolist()
+                record_tube_measurement(
+                    record,
+                    reference_frame="world (provisional tube shape origin)",
+                    start_pose_xyzw=initial_tube_pose,
+                    expected_pose_xyzw=expected_tube_pose,
+                    final_pose_xyzw=final_tube_pose,
+                )
+        except Exception as measurement_exc:
+            record["measurement"]["capture_error"] = (
+                f"{type(measurement_exc).__name__}: {measurement_exc}"
+            )
+        _record_unexpected_collisions(cell, recorder)
+
+    if failure is None and completed:
+        outcome = "unscored"
+        failure_stage = "acceptance_definition"
+        failure_message = (
+            "Task completed, but owner-approved placement reference frame and tolerance "
+            "are not configured; this run cannot count as an acceptance success."
+        )
+    else:
+        outcome = "aborted" if isinstance(failure, (KeyboardInterrupt, SystemExit)) else "failed"
+        failure_message = (
+            f"{type(failure).__name__}: {failure}" if failure is not None
+            else "Trial did not complete."
+        )
+    recorder.finish(
+        outcome,
+        failure_stage=failure_stage,
+        failure_message=failure_message,
+    )
+    print(f"[trial {trial_number}] record saved: {recorder.path} ({outcome})")
+    return record
+
+
+def _print_trial_summary(summary, records):
+    print(f"Scored successes / N: {summary['successes']} / {summary['trials']}")
+    errors_mm = [
+        float(record["measurement"]["placement_translation_error_m"]) * 1000
+        for record in records
+        if record["measurement"]["placement_translation_error_m"] is not None
+        and np.isfinite(record["measurement"]["placement_translation_error_m"])
+    ]
+    if errors_mm:
+        print(
+            "Placement error distribution "
+            f"(captured {len(errors_mm)} trials, mm): "
+            f"min={min(errors_mm):.3f}, median={float(np.median(errors_mm)):.3f}, "
+            f"max={max(errors_mm):.3f}, p95={float(np.percentile(errors_mm, 95)):.3f}"
+        )
+    else:
+        print("Placement error distribution: no captured placement measurements")
+    print(f"Collision-trial count: {summary['collision_trials']}")
+    failure_states = Counter(
+        record["failure_stage"] or record["outcome"]
+        for record in records
+        if record["outcome"] != "success"
+    )
+    if failure_states:
+        print(
+            "Failure-state breakdown: "
+            + ", ".join(f"{state}={count}" for state, count in sorted(failure_states.items()))
+        )
+    else:
+        print("Failure-state breakdown: none")
+    print(
+        f"Gate result: {'PASS' if summary['meets_27_of_30_gate'] else 'FAIL'} "
+        "(N=30, >=27 scored successes, zero collision trials)"
+    )
+
+
+def run_trial_batch(trial_count, trial_executor, inject_failure=None):
+    if isinstance(trial_count, bool) or not isinstance(trial_count, int) or trial_count < 1:
+        raise ValueError("trial_count must be a positive integer")
+    if inject_failure not in (None, "missing-object", "unreachable-target", "timeout"):
+        raise ValueError(f"Unknown offline failure injection mode: {inject_failure}")
+    records = []
+    injection_index = min(1, trial_count - 1)
+    for index in range(trial_count):
+        injection = inject_failure if index == injection_index else None
+        print(f"[trial {index + 1}/{trial_count}] BEGIN")
+        record = trial_executor(index + 1, injection)
+        records.append(record)
+        if record["outcome"] == "aborted" or record["failure_stage"] == "cleanup":
+            break
+    summary = aggregate_trials(records)
+    _print_trial_summary(summary, records)
+    return summary, records
+
+
+def main(argv: Sequence[str] | None = None, *, sim_module=None,
+         remote_api_factory=None):
     args = parse_args(argv)
+    if args.inject_failure and (
+        not getattr(sim_module, "_labforge_offline_fake", False)
+        or not getattr(remote_api_factory, "_labforge_offline_fake", False)
+    ):
+        raise RuntimeError(
+            "--inject-failure is an offline test hook; only an injected fake simulator "
+            "backend may use it."
+        )
     configuration = load_configuration()
     load_dotenv(ROOT / ".env")
-    import sim
-    from sim.zmqremoteapi import ZMQRemoteAPI
+    if sim_module is None:
+        import sim as sim_module
+    if remote_api_factory is None:
+        from sim.zmqremoteapi import ZMQRemoteAPI as remote_api_factory
+    sim = sim_module
 
     remote_defaults = configuration["project"]["remote_api"]
     host = os.getenv("COPPELIASIM_HOST") or remote_defaults["default_host"]
@@ -859,8 +1643,8 @@ def main(argv: Sequence[str] | None = None):
             f"Invalid COPPELIASIM_PORT value {port_value!r}; expected a port from 1 to 65535."
         ) from exc
 
-    client = ZMQRemoteAPI(host=host, broker_port=broker_port)
-    sim.Object._callMethod = client.call
+    client = None
+    cell = None
     start_attempted = False
     configured_scene_path = Path(configuration["project"]["development"]["scene_file"])
     scene_path = args.scene_file or configured_scene_path
@@ -868,15 +1652,21 @@ def main(argv: Sequence[str] | None = None):
         scene_path = ROOT / scene_path
     scene_path = scene_path.resolve()
     try:
+        print(f"[remote-api] connecting to {host}:{broker_port}")
+        client = remote_api_factory(host=host, broker_port=broker_port)
+        sim.Object._callMethod = client.call
+        print("[remote-api] connected")
         if int(sim.scene.simulation.state) != 0:
             raise RuntimeError("Stop the CoppeliaSim simulation before using LabForge.")
 
         if args.build_scene:
             cell = Cell(sim, configuration)
+            cell.verbose_motion = args.verbose_motion
             cell.build()
             cell.bind()
             cell.build_arm()
             cell.validate_targets()
+            cell.report_robot_binding()
             sim.scene.save(str(scene_path))
             print(f"Built and saved the LabForge scene to {scene_path}")
             return 0
@@ -887,18 +1677,46 @@ def main(argv: Sequence[str] | None = None):
                 "Open a new empty scene and run with --build-scene first."
             )
 
+        if args.trials is not None:
+            identity = _trial_identity(sim, scene_path)
+            start_attempted = True
+
+            def execute(number, injected_mode):
+                return execute_trial(
+                    sim,
+                    configuration,
+                    scene_path,
+                    identity,
+                    number,
+                    inject_failure=injected_mode,
+                    verbose_motion=args.verbose_motion,
+                )
+
+            summary, _records = run_trial_batch(
+                args.trials, execute, inject_failure=args.inject_failure
+            )
+            return 0 if summary["meets_27_of_30_gate"] else 1
+
+        print(f"[scene] loadScene BEGIN: {scene_path}")
         sim.app.loadScene(str(scene_path))
+        print(f"[scene] loadScene RETURN: {scene_path}")
         if int(sim.scene.simulation.state) != 0:
             raise RuntimeError("The saved LabForge scene did not load in a stopped state.")
         cell = Cell(sim, configuration)
+        cell.verbose_motion = args.verbose_motion
         cell.bind()
         cell.build_arm()
         cell.validate_targets()
+        cell.report_robot_binding()
         state = int(sim.scene.simulation.state)
         scene_name = configuration["project"]["development"]["scene_name"]
         print(f"Remote API endpoint: {host}:{broker_port}")
-        print(f"Simulation state: stopped ({state})")
+        print(f"Simulation state raw value: {state}")
         print(f"Scene: {scene_name} ({scene_path})")
+        print(
+            f"Scene file size/mtime: {scene_path.stat().st_size} bytes / "
+            f"{scene_path.stat().st_mtime:.3f}"
+        )
         print(f"Required scene paths resolved: {len(cell.required_object_paths)}")
         print(f"Robot joints validated: {cell.robot_cfg['degrees_of_freedom']} in configured order")
         print(f"Joint types and limits match scene audit: {cell.robot_cfg['limits_source']}")
@@ -922,7 +1740,7 @@ def main(argv: Sequence[str] | None = None):
             cell.disable_script(configuration["scene"]["objects"]["robot_script"])
             sim.self.setStepping(True)
             start_attempted = True
-            sim.scene.simulation.start()
+            start_simulation(sim)
             cell.initialize_runtime_motion()
             pose_error = cell.move_to("guarded home-only check", cell.validated_targets["home"])
             print(
@@ -936,7 +1754,7 @@ def main(argv: Sequence[str] | None = None):
             cell.disable_script(configuration["scene"]["objects"]["robot_script"])
             sim.self.setStepping(True)
             start_attempted = True
-            sim.scene.simulation.start()
+            start_simulation(sim)
             cell.initialize_runtime_motion()
             cell.run_path_check()
             return 0
@@ -968,7 +1786,7 @@ def main(argv: Sequence[str] | None = None):
             cell.configure_contact_geometry()
             sim.self.setStepping(True)
             start_attempted = True
-            sim.scene.simulation.start()
+            start_simulation(sim)
             sim.self.step()
             cell.build_arm()
             cell.command(cell.q)
@@ -984,7 +1802,7 @@ def main(argv: Sequence[str] | None = None):
                 final_pose_xyzw=final_tube_pose,
             )
             for event in cell.collision_observations:
-                if event.get("collided"):
+                if event.get("collided") and not event.get("expected_contact"):
                     cell.trial_recorder.record_collision(event)
             cell.trial_recorder.finish(
                 "unscored",
@@ -1010,7 +1828,7 @@ def main(argv: Sequence[str] | None = None):
                     f"{type(measurement_exc).__name__}: {measurement_exc}"
                 )
             for event in cell.collision_observations:
-                if event.get("collided"):
+                if event.get("collided") and not event.get("expected_contact"):
                     cell.trial_recorder.record_collision(event)
             outcome = "aborted" if isinstance(exc, (KeyboardInterrupt, SystemExit)) else "failed"
             cell.trial_recorder.finish(
@@ -1021,12 +1839,70 @@ def main(argv: Sequence[str] | None = None):
             print(f"Trial record saved: {cell.trial_recorder.path}")
             raise
         return 0
-    finally:
+    except BaseException as exc:
         try:
-            if start_attempted:
-                stop_if_running(sim)
-        finally:
-            client.cleanup()
+            simulation_state = int(sim.scene.simulation.state)
+        except Exception:
+            simulation_state = None
+        stage = (
+            getattr(cell, "_runtime_stage", None)
+            or getattr(cell, "current_task_stage", None)
+            or "scene setup"
+        )
+        print(
+            f"[runtime-failure] stage={stage}; "
+            f"category={classify_runtime_failure(exc, simulation_state)}; "
+            f"simulation_state={simulation_state}; "
+            f"error={type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        print("[runtime-failure] full Python traceback:", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        raise
+    finally:
+        active_exception = sys.exc_info()[0] is not None
+        cleanup_errors = []
+        print("[cleanup] BEGIN")
+        if start_attempted:
+            try:
+                simulation_state = int(sim.scene.simulation.state)
+                print(f"[cleanup] simulation state before cleanup: {simulation_state}")
+                if simulation_state == 0:
+                    print("[cleanup] simulation already stopped; stopSimulation not called")
+                else:
+                    print("[cleanup] calling stopSimulation")
+                    sim.scene.simulation.stop()
+                    print("[cleanup] stopSimulation returned")
+            except BaseException as cleanup_exc:
+                cleanup_errors.append(cleanup_exc)
+                print(
+                    f"[cleanup] stopSimulation FAIL; category="
+                    f"{classify_runtime_failure(cleanup_exc)}; "
+                    f"error={type(cleanup_exc).__name__}: {cleanup_exc}",
+                    file=sys.stderr,
+                )
+                traceback.print_exc(file=sys.stderr)
+        else:
+            print("[cleanup] simulation was not started by this run")
+        if client is not None:
+            try:
+                print("[cleanup] calling ZMQRemoteAPI.cleanup")
+                client.cleanup()
+                print("[cleanup] ZMQRemoteAPI.cleanup returned")
+            except BaseException as cleanup_exc:
+                cleanup_errors.append(cleanup_exc)
+                print(
+                    f"[cleanup] ZMQRemoteAPI.cleanup FAIL; category="
+                    f"{classify_runtime_failure(cleanup_exc)}; "
+                    f"error={type(cleanup_exc).__name__}: {cleanup_exc}",
+                    file=sys.stderr,
+                )
+                traceback.print_exc(file=sys.stderr)
+        else:
+            print("[cleanup] no ZMQ client was created")
+        print("[cleanup] END")
+        if cleanup_errors and not active_exception:
+            raise cleanup_errors[0]
 
 
 if __name__ == "__main__":

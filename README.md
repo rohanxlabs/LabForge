@@ -14,7 +14,7 @@ A code-first CoppeliaSim project for a fixed-position, single test-tube pick-and
 
 **Phase 1 configuration/preflight:** The validated scene contract and prototype motion/workcell parameters load from `config/`. An isolated live build and subsequent preflight passed at `127.0.0.1:24020`; the simulator remained stopped and all 18 required paths resolved. The isolated validation scene and logs are kept under ignored `results/` output. No robot transfer was part of that check.
 
-**Phase 2 status:** The controller validates the audited six-joint map, runtime limits, candidate frames, and fixed-target reachability before simulation starts. The approved live preflight passed: base position error was 0.000 mm, the candidate tool offset was 0.1445 m along local Z, and configured targets were reachable at 0° tool yaw. The measured home-only retest passed with 0.507 mm TCP position error and 0.017° orientation error. These results cover the provisional prototype; final frames/targets and source/destination TCP errors remain unapproved or unmeasured.
+**Phase 2 status:** The controller validates the audited six-joint map, runtime limits, candidate frames, and fixed-target reachability before simulation starts. The approved live preflight passed: base position error was 0.000 mm, the candidate tool offset was 0.1445 m along local Z, and configured targets were reachable at 0° tool yaw. Runtime derives home from the source rack and configured grasp/clearance offsets; current target `[0.0, 0.15, 1.07]` m is mirrored by `workspace.yaml targets.home`. The measured historical home-only retest at this provisional target reported 0.507 mm TCP position error and 0.017° orientation error. These results cover the provisional prototype; final frames/targets and source/destination TCP errors remain unapproved or unmeasured.
 
 **Phase 3 status:** Offline task-state, joint/velocity/acceleration limit, IK continuity, stop handling, and fail-closed collision-query checks pass. Both approved live path checks stopped safely on the first home step after CoppeliaSim reported a UR5/table collision (`[15, 85]`); neither reached the source approach, and simulation stopped. The updated scene’s no-motion preflight resolved 20 required paths and reachable configured targets. Logs are `results/phase3_path_check_live.log`, `results/phase4_updated_scene_preflight.log`, and `results/phase4_updated_scene_path_check.log`. Do not retry motion until the collision pair or scene is changed and renewed approval is provided.
 
@@ -54,7 +54,7 @@ The prototype uses UR5 + RG2 and builds the workcell from code. Start CoppeliaSi
 # Preflight the saved scene without moving the robot.
 .\.venv\Scripts\python.exe -m src.pick_and_place --preflight
 
-# Contact-based run; currently blocked by the unresolved live UR5/table collision.
+# Contact-based transfer; run only after the human-supervised live path gate passes.
 .\.venv\Scripts\python.exe -m src.pick_and_place
 
 # Supervised Phase 2 home-only check; starts simulation and moves to home.
@@ -62,13 +62,18 @@ The prototype uses UR5 + RG2 and builds the workcell from code. Start CoppeliaSi
 
 # Supervised Phase 3 empty-tool source approach and retreat; no jaw/tube commands.
 .\.venv\Scripts\python.exe -m src.pick_and_place --path-check
+
+# After live path/grasp approval and owner-approved scoring inputs, run the acceptance batch.
+.\.venv\Scripts\python.exe -m src.pick_and_place --trials 30
 ```
 
 The default run and `--preflight` load `simulation/scenes/LabForge.ttt`, replacing the scene currently open in CoppeliaSim. Save any scene you need before using them. Each run reloads the saved initial state so the tube starts at the source; use `--build-scene` only from a new empty scene.
 
 For an isolated scene build or preflight, pass the same `--scene-file results/phase1-validation.ttt` override to both commands. Relative override paths are resolved from the project root.
 
-The home-only and path-check modes reload the saved scene, validate the robot and targets, start simulation, and move the arm. The path check holds jaw commands and tube pose stationary and runs the collision monitor at each simulation step. The current path check stopped on a detected UR5/table collision, so review the collision pair before another live attempt.
+The home-only and path-check modes reload the saved scene, validate the robot and targets, start simulation, and move the arm. The path check holds jaw commands and tube pose stationary and runs the collision monitor at each simulation step. A historical path check stopped on a UR5/table collision; the monitor has since gained explicit base-mounting and state-gated finger/tube whitelists plus self/inter-model checks, but these offline changes are not live evidence. Run the path gate first and review its log before attempting a contact transfer. The transfer also checks that the tube-centre relative to the TCP drifts no more than 3 mm or 5 degrees from the established grasp during lift, transfer, and lowering. A live grasp is not considered passed without a live log showing that check.
+
+`--trials N` reloads the saved scene before each full task, initializes runtime motion, saves each trial record under `results/`, and stops simulation before continuing. It reports scored successes, placement-error statistics for captured measurements, collision-trial count, failure states, and the 30-trial gate. The completed task is still recorded as `unscored` until the owner approves the placement reference frame and tolerance, so the repeatability gate cannot pass with current acceptance inputs. Do not start the live batch until the path/grasp gates and scoring inputs are approved. `--inject-failure missing-object|unreachable-target|timeout` is reserved for offline fake-simulator tests and is rejected by the normal live CLI.
 
 ## Design assumptions
 The values in `config/` are provisional placeholders, not approved workcell specifications. `scene_contract.yaml` holds the prototype's audited object paths and `task.yaml` holds prototype motion and placement-check values. Replace or validate them against the selected robot, tube, and racks before treating a workcell configuration as final.

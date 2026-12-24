@@ -29,8 +29,10 @@ from src.task_controller.state_machine import TaskState, TaskStateMachine
 from src.task_controller.contact_grasp import (
     ContactEvidence,
     ContactGraspError,
+    GRASP_ORIENTATION_TOLERANCE_DEGREES,
     read_contact_evidence,
     verify_contact_grasp,
+    verify_grasp_pose,
     verify_released,
 )
 from src.trial_results import (
@@ -174,12 +176,79 @@ def test_contact_grasp_requires_dynamic_respondable_bilateral_evidence():
             raise AssertionError(f"invalid grasp evidence was accepted: {evidence}")
 
 
+def _relative_pose_verification_cell(current_pose):
+    class Tube:
+        def getPose(self, options):
+            assert options == {"relativeToObject": 99}
+            return current_pose
+
+    cell = Cell.__new__(Cell)
+    cell.task_state = TaskStateMachine()
+    for state in (
+        TaskState.VALIDATING, TaskState.READY, TaskState.HOME,
+        TaskState.GRIPPER_OPEN, TaskState.SOURCE_APPROACH, TaskState.APPROACH,
+        TaskState.GRASP, TaskState.LIFT,
+    ):
+        cell.task_state.transition(state)
+    cell.grasp_reference_relative_pose = [0, 0, 0, 0, 0, 0, 1]
+    cell.tube = Tube()
+    cell.tcp = type("TCP", (), {"handle": 99})()
+    cell.grasp_observations = [{}]
+    cell.grasp_evidence = lambda: ContactEvidence(True, True, None, 50, True, True)
+    return cell
+
+
+def test_grasp_verification_rejects_sliding_tube_with_contacts_present():
+    cell = _relative_pose_verification_cell([0.005, 0, 0, 0, 0, 0, 1])
+
+    try:
+        cell.verify_grasp()
+    except ContactGraspError as exc:
+        assert "translation drift 5.000 mm exceeds 3.000 mm" in str(exc)
+    else:
+        raise AssertionError("sliding tube passed grasp verification despite bilateral contact")
+
+
+def test_grasp_verification_accepts_stable_pose_with_one_mm_drift():
+    cell = _relative_pose_verification_cell([0.001, 0, 0, 0, 0, 0, 1])
+
+    evidence = cell.verify_grasp()
+
+    assert evidence.bilateral_contact
+    assert np.isclose(cell.grasp_observations[-1]["translation_drift_mm"], 1.0)
+    assert np.isclose(cell.grasp_observations[-1]["rotation_drift_degrees"], 0.0)
+
+
+def test_grasp_pose_rotation_limit_is_five_degrees():
+    rotation = np.radians(GRASP_ORIENTATION_TOLERANCE_DEGREES + 1)
+    current_pose = [0, 0, 0, 0, 0, np.sin(rotation / 2), np.cos(rotation / 2)]
+
+    try:
+        verify_grasp_pose([0, 0, 0, 0, 0, 0, 1], current_pose)
+    except ContactGraspError as exc:
+        assert "rotation drift 6.000 degrees exceeds 5.000 degrees" in str(exc)
+    else:
+        raise AssertionError("grasp rotation drift exceeded the documented limit")
+
+
 def test_gripper_closure_stops_at_contact_and_fails_at_step_limit():
     class ClosingCell(Cell):
         def __init__(self, evidence):
             self.task_cfg = {"jaw_hold_position": -0.03, "jaw_settle_max_steps": 3}
             self.evidence = iter(evidence)
             self.steps = 0
+            self.task_state = TaskStateMachine()
+            for state in (
+                TaskState.VALIDATING, TaskState.READY, TaskState.HOME,
+                TaskState.GRIPPER_OPEN, TaskState.SOURCE_APPROACH,
+                TaskState.APPROACH, TaskState.GRASP,
+            ):
+                self.task_state.transition(state)
+            self.grasp_reference_relative_pose = None
+            self.tube = type(
+                "Tube", (), {"getPose": lambda _, options: [0, 0, 0, 0, 0, 0, 1]}
+            )()
+            self.tcp = type("TCP", (), {"handle": 99})()
 
         def step(self):
             self.steps += 1
@@ -193,6 +262,9 @@ def test_gripper_closure_stops_at_contact_and_fails_at_step_limit():
     assert cell.close_until_contact() is contact
     assert cell.steps == 2
     assert cell.jaw_target == -0.03
+    assert np.array_equal(
+        cell.grasp_reference_relative_pose, [0, 0, 0, 0, 0, 0, 1]
+    )
 
     cell = ClosingCell([no_contact] * 3)
     try:
@@ -545,6 +617,201 @@ def test_trial_aggregate_passes_27_of_30_only_without_collisions():
     assert result["meets_27_of_30_gate"] is True
 
 
+def test_fake_three_trial_batch_injects_one_failure_and_aggregates_two_successes():
+    class FakeSimulation:
+        def __init__(self):
+            self.loads = 0
+            self.starts = 0
+            self.stops = 0
+            self.state = 0
+
+        def reload(self):
+            assert self.state == 0
+            self.loads += 1
+
+        def start(self):
+            assert self.state == 0
+            self.state = 1
+            self.starts += 1
+
+        def stop(self):
+            self.state = 0
+            self.stops += 1
+
+    fake_sim = FakeSimulation()
+    parsed = parse_args([
+        "--trials", "3", "--inject-failure", "unreachable-target",
+    ])
+    injected_modes = []
+
+    with tempfile.TemporaryDirectory() as directory:
+        def execute_fake_trial(trial_number, injected_mode):
+            fake_sim.reload()
+            fake_sim.start()
+            injected_modes.append(injected_mode)
+            try:
+                if injected_mode:
+                    recorder = TrialRecorder(
+                        new_trial_record(
+                            code_id="code-sha256:test",
+                            config_id="config-sha256:test",
+                            scene_id="scene-sha256:test",
+                            simulator_version="CoppeliaSim test",
+                        ),
+                        directory,
+                    )
+                    return_record = recorder.record
+                    recorder.finish(
+                        "failed",
+                        failure_stage="target_validation",
+                        failure_message="Injected unreachable-target failure.",
+                    )
+                    return return_record
+                record = _successful_trial(final_position=(0.001, 0.0, 0.0))
+                save_trial_record(record, directory)
+                return record
+            finally:
+                fake_sim.stop()
+
+        with redirect_stdout(StringIO()) as output:
+            summary, records = pick_and_place.run_trial_batch(
+                parsed.trials, execute_fake_trial, parsed.inject_failure
+            )
+
+        assert summary["trials"] == 3
+        assert summary["successes"] == 2
+        assert summary["failures"] == 1
+        assert summary["collision_trials"] == 0
+        assert summary["meets_27_of_30_gate"] is False
+        assert [record["failure_stage"] for record in records] == [
+            None, "target_validation", None,
+        ]
+        assert injected_modes == [None, "unreachable-target", None]
+        assert (fake_sim.loads, fake_sim.starts, fake_sim.stops) == (3, 3, 3)
+        assert fake_sim.state == 0
+        assert len(load_trial_records(directory)) == 3
+        assert "Scored successes / N: 2 / 3" in output.getvalue()
+        assert "target_validation=1" in output.getvalue()
+
+
+def test_offline_failure_modes_finalize_and_leave_fake_simulator_stopped():
+    events = []
+
+    class FakeSimulation:
+        def __init__(self):
+            self.state = 0
+            self.loads = 0
+            self.starts = 0
+            self.stops = 0
+            self.scene = types.SimpleNamespace(simulation=self)
+            self.app = types.SimpleNamespace(loadScene=self.load_scene)
+            self.self = types.SimpleNamespace(setStepping=lambda enabled: None)
+
+        def load_scene(self, scene_path):
+            assert self.state == 0
+            self.loads += 1
+            events.append("reload")
+
+        def start(self):
+            self.state = 1
+            self.starts += 1
+            events.append("start")
+
+        def stop(self):
+            self.state = 0
+            self.stops += 1
+            events.append("stop")
+
+    class FakeTube:
+        def getPose(self):
+            return [0, 0, 0, 0, 0, 0, 1]
+
+    class FakeTrialCell:
+        def __init__(self, sim, configuration):
+            self.sim = sim
+            self.tube = FakeTube()
+            self.dest = [0.2, 0.1, 0.3]
+            self.tube_cfg = {"length": 0.1}
+            self.collision_observations = []
+            self.task_state = TaskStateMachine()
+
+        def bind(self):
+            events.append("bind")
+
+        def build_arm(self):
+            events.append("build")
+
+        def validate_targets(self):
+            events.append("validate")
+
+        def report_robot_binding(self):
+            events.append("report")
+
+        def disable_script(self, path):
+            events.append("disable")
+
+        def configure_contact_geometry(self):
+            events.append("configure")
+
+        def initialize_runtime_motion(self):
+            events.append("initialize")
+
+        def run(self):
+            events.append("run")
+            self.task_state.state = TaskState.COMPLETE
+
+    sim = FakeSimulation()
+    configuration = configuration_module.load_configuration()
+    identity = {
+        "code_id": "code-sha256:test",
+        "config_id": "config-sha256:test",
+        "scene_id": "scene-sha256:test",
+        "simulator_version": "CoppeliaSim test",
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        with patch.object(pick_and_place, "Cell", FakeTrialCell):
+            records = [
+                pick_and_place.execute_trial(
+                    sim,
+                    configuration,
+                    Path("offline-fake-scene.ttt"),
+                    identity,
+                    index,
+                    inject_failure=mode,
+                    results_directory=directory,
+                )
+                for index, mode in enumerate(
+                    ("missing-object", "unreachable-target", "timeout"), start=1
+                )
+            ]
+
+        assert [record["outcome"] for record in records] == ["failed"] * 3
+        assert [record["failure_stage"] for record in records] == [
+            "scene_bind", "target_validation", "runtime_initialization",
+        ]
+        assert sim.loads == 3
+        assert sim.starts == 1
+        assert sim.stops == 1
+        assert sim.state == 0
+        assert len(load_trial_records(directory)) == 3
+
+        events.clear()
+        with patch.object(pick_and_place, "Cell", FakeTrialCell):
+            completed_record = pick_and_place.execute_trial(
+                sim,
+                configuration,
+                Path("offline-fake-scene.ttt"),
+                identity,
+                4,
+                results_directory=directory,
+            )
+        assert completed_record["outcome"] == "unscored", completed_record["failure_message"]
+        assert events.index("reload") < events.index("bind")
+        assert events.index("start") < events.index("initialize") < events.index("run")
+        assert events.index("run") < events.index("stop")
+        assert sim.state == 0
+
+
 def test_empty_trial_aggregate_does_not_pass_gate():
     assert aggregate_trials([])["meets_27_of_30_gate"] is False
 
@@ -568,6 +835,47 @@ def test_empty_tool_path_check_keeps_gripper_and_tube_stationary():
     cell.run_path_check()
     assert cell.task_state.state is TaskState.COMPLETE
     assert cell.tube.pose == initial_tube_pose
+
+
+def test_verbose_motion_diagnostics_print_for_one_fake_move():
+    cell = FakeCell()
+    cell.verbose_motion = True
+    cell.tool_down = np.eye(3)
+    q_goal = np.array([0.1, -0.1, 0.1, 0.0, 0.05, -0.05])
+    target = cell.arm.chain(q_goal)[0]
+    cell.solve = lambda position, seed=None, enforce_branch=False: q_goal.copy()
+
+    class Joint:
+        def __init__(self, position):
+            self.joint = self
+            self.position = float(position)
+            self.targetPosition = float(position)
+
+    cell.joints = [Joint(0.0) for _ in range(6)]
+
+    def command(q):
+        cell.q_now = np.asarray(q, float)
+        for joint, value in zip(cell.joints, cell.q_now):
+            joint.joint.position = float(value)
+            joint.targetPosition = float(value)
+
+    cell.command = command
+
+    output = StringIO()
+    with redirect_stdout(output):
+        result = Cell.move_to(cell, "diagnostic test move", target)
+
+    text = output.getvalue()
+    assert result["position_error_m"] < cell.task_cfg["tcp_settle_tolerance"]
+    assert "[verbose-motion] label: diagnostic test move" in text
+    assert "[verbose-motion] q_seed:" in text
+    assert "[verbose-motion] q_goal:" in text
+    assert "[verbose-motion] max|q_goal - q_seed|" in text
+    assert "[verbose-motion] predicted TCP:" in text
+    assert "[verbose-motion] requested target position:" in text
+    assert "[verbose-motion] measured joint positions:" in text
+    assert "[verbose-motion] per-joint tracking error measured-commanded:" in text
+    assert "[verbose-motion] final: PASS" in text
     assert not any(event[0] == "jaw" for event in cell.events)
 
 
@@ -673,6 +981,9 @@ def test_cli_modes_are_mutually_exclusive():
     assert parse_args(["--build-scene"]).build_scene
     assert parse_args(["--home-only"]).home_only
     assert parse_args(["--path-check"]).path_check
+    assert parse_args(["--trials", "30"]).trials == 30
+    assert parse_args(["--verbose-motion"]).verbose_motion
+    assert parse_args([]).verbose_motion is False
     assert parse_args(["--preflight", "--scene-file", "results/check.ttt"]).scene_file == Path("results/check.ttt")
 
     with redirect_stderr(StringIO()):
@@ -690,6 +1001,28 @@ def test_cli_modes_are_mutually_exclusive():
             assert exc.code == 2
         else:
             raise AssertionError("CLI accepted preflight and home-only together")
+
+    with redirect_stderr(StringIO()):
+        try:
+            parse_args(["--inject-failure", "timeout"])
+        except SystemExit as exc:
+            assert exc.code == 2
+        else:
+            raise AssertionError("CLI accepted failure injection without --trials")
+    with redirect_stderr(StringIO()):
+        try:
+            parse_args(["--trials", "0"])
+        except SystemExit as exc:
+            assert exc.code == 2
+        else:
+            raise AssertionError("CLI accepted a zero-trial batch")
+
+    try:
+        pick_and_place.main(["--trials", "3", "--inject-failure", "timeout"])
+    except RuntimeError as exc:
+        assert "offline test hook" in str(exc)
+    else:
+        raise AssertionError("live CLI accepted offline failure injection")
 
 
 def _configuration_with_patch(config_name, mutate):
@@ -721,6 +1054,14 @@ def _assert_configuration_rejected(config):
 def test_configuration_loads_all_project_files():
     config = configuration_module.load_configuration()
     assert set(config) == {"project", "workspace", "tube", "robot", "scene", "task", "models"}
+
+
+def test_configured_home_target_matches_workspace_home():
+    cell = FakeCell()
+    runtime_home = np.asarray(cell.configured_targets()["home"], float)
+    configured_home = np.asarray(cell.workspace["targets"]["home"], float)
+
+    assert np.allclose(runtime_home, configured_home, rtol=0, atol=1e-12)
 
 
 def test_configuration_rejects_attachment_grasp_model():
@@ -826,49 +1167,161 @@ def test_failed_task_does_not_run_later_stages():
     assert TaskState.GRIPPER_OPEN not in cell.task_state.history
 
 
-def test_collision_detected_and_query_failure_stop_motion():
+def _collision_test_cell():
+    class CollisionObject:
+        def __init__(self, handle):
+            self.handle = handle
+            self.results = {}
+
+        def checkCollision(self, other_handle):
+            return self.results.get(int(other_handle), (False, []))
+
     cell = Cell.__new__(Cell)
-    cell.objects = {"robot_root": "/UR5", "gripper_root": "/RG2"}
+    cell.objects = {
+        "robot_root": "/UR5",
+        "gripper_root": "/RG2",
+        "table": "/Table",
+        "test_tube": "/TestTube",
+    }
+    cell.robot_link_paths = ("/UR5/link1_visible",)
+    cell.ur5 = CollisionObject(1)
+    cell.gripper = CollisionObject(2)
+    table = CollisionObject(3)
+    tube = CollisionObject(4)
+    cell.collision_objects = [("/Table", table), ("/TestTube", tube)]
+    cell.scene = type("Scene", (), {
+        "getObject": lambda self, path: {"/Table": table, "/TestTube": tube}[path],
+    })()
+    cell.ur5_link_shapes = []
+    cell.expected_contact_pairs = {frozenset((11, 4)), frozenset((12, 4))}
+    cell.task_state = TaskStateMachine()
     cell.collision_observations = []
-    obstacle = type("Obstacle", (), {"handle": 2})()
-    cell.collision_objects = [("/Table", obstacle)]
+    return cell, table, tube, CollisionObject
 
-    class Robot:
-        def checkCollision(self, handle):
-            return True, [7, handle]
 
-    cell.ur5 = Robot()
-    cell.gripper = Robot()
+def _transition_task_to_grasp(machine):
+    for state in (
+        TaskState.VALIDATING, TaskState.READY, TaskState.HOME,
+        TaskState.GRIPPER_OPEN, TaskState.SOURCE_APPROACH, TaskState.APPROACH,
+        TaskState.GRASP,
+    ):
+        machine.transition(state)
+
+
+def test_collision_detected_and_query_failure_stop_motion():
+    cell, table, tube, CollisionObject = _collision_test_cell()
+    cell.ur5.results[2] = (True, [1, 2])
     try:
         cell.check_collisions()
     except RuntimeError as exc:
-        assert "Unexpected collision" in str(exc)
+        assert "UR5/RG2 inter-model collision" in str(exc)
     else:
-        raise AssertionError("collision was ignored")
+        raise AssertionError("inter-model collision was ignored")
     assert cell.collision_observations[0]["collided"] is True
 
-    class ClearRobot:
-        def checkCollision(self, handle):
-            return False, [type("InvalidHandle", (), {"handle": None})()]
+    cell, table, tube, CollisionObject = _collision_test_cell()
 
-    cell.ur5 = ClearRobot()
-    cell.gripper = ClearRobot()
-    observations = cell.check_collisions()
-    assert len(observations) == 2
-    assert all(not event["collided"] and event["handles"] == [] for event in observations)
-
-    class BrokenRobot:
-        def checkCollision(self, handle):
+    class BrokenObject(CollisionObject):
+        def checkCollision(self, other_handle):
             raise OSError("remote query unavailable")
 
-    cell.ur5 = BrokenRobot()
-    cell.gripper = BrokenRobot()
+    cell.ur5 = BrokenObject(1)
     try:
         cell.check_collisions()
     except RuntimeError as exc:
         assert "Collision query failed" in str(exc)
     else:
         raise AssertionError("unavailable collision query was treated as clear")
+
+
+def test_non_adjacent_ur5_link_collision_raises():
+    cell, _table, _tube, CollisionObject = _collision_test_cell()
+    first = CollisionObject(20)
+    second = CollisionObject(22)
+    first.results[22] = (True, [20, 22])
+    cell.ur5_link_shapes = [
+        (1, "/UR5/link1_visible", first),
+        (3, "/UR5/joint/link/joint/link3_visible", second),
+    ]
+
+    try:
+        cell.check_collisions()
+    except RuntimeError as exc:
+        assert "UR5 non-adjacent self-collision" in str(exc)
+    else:
+        raise AssertionError("non-adjacent UR5 self-collision was ignored")
+
+
+def test_ur5_rg2_inter_model_collision_raises():
+    cell, _table, _tube, _CollisionObject = _collision_test_cell()
+    cell.ur5.results[cell.gripper.handle] = (True, [cell.ur5.handle, cell.gripper.handle])
+
+    try:
+        cell.check_collisions()
+    except RuntimeError as exc:
+        assert "UR5/RG2 inter-model collision" in str(exc)
+    else:
+        raise AssertionError("UR5/RG2 inter-model collision was ignored")
+
+
+def test_finger_tube_contact_is_allowed_in_grasp_state():
+    cell, _table, tube, _CollisionObject = _collision_test_cell()
+    _transition_task_to_grasp(cell.task_state)
+    cell.gripper.results[tube.handle] = (True, [11, tube.handle])
+
+    observations = cell.check_collisions()
+
+    contact = next(
+        event for event in observations
+        if event["moving_model"] == "/RG2" and event["obstacle"] == "/TestTube"
+    )
+    assert contact["expected_contact"] is True
+    assert contact["whitelist_entry"] == "rg2_finger_test_tube_contact"
+
+
+def test_finger_tube_contact_in_home_state_raises():
+    cell, _table, tube, _CollisionObject = _collision_test_cell()
+    cell.task_state.transition(TaskState.VALIDATING)
+    cell.task_state.transition(TaskState.READY)
+    cell.task_state.transition(TaskState.HOME)
+    cell.gripper.results[tube.handle] = (True, [11, tube.handle])
+
+    try:
+        cell.check_collisions()
+    except RuntimeError as exc:
+        assert "Unexpected collision" in str(exc)
+        assert "/RG2 and /TestTube" in str(exc)
+    else:
+        raise AssertionError("finger/tube contact was allowed in HOME")
+
+
+def test_ur5_base_table_mounting_pair_is_whitelisted():
+    cell, table, _tube, _CollisionObject = _collision_test_cell()
+    cell.ur5.results[table.handle] = (
+        True, [cell.ur5.handle, table.handle]
+    )
+
+    observations = cell.check_collisions()
+
+    mount = next(
+        event for event in observations
+        if event["moving_model"] == "/UR5" and event["obstacle"] == "/Table"
+    )
+    assert mount["collided"] is True
+    assert mount["expected_contact"] is True
+    assert mount["whitelist_entry"] == "ur5_base_table_mount"
+
+    base_shape = _CollisionObject(17)
+    base_shape.results[table.handle] = (True, [base_shape.handle, table.handle])
+    cell.ur5_link_shapes = [(1, cell.robot_link_paths[0], base_shape)]
+    observations = cell.check_collisions()
+    mount = next(
+        event for event in observations
+        if event["moving_model"] == cell.robot_link_paths[0]
+        and event["obstacle"] == "/Table"
+    )
+    assert mount["expected_contact"] is True
+    assert mount["whitelist_entry"] == "ur5_base_table_mount"
 
 
 def test_runtime_startup_holds_measured_nonzero_joint_pose_not_stale_cache():
@@ -981,6 +1434,53 @@ def test_motion_rejects_joint_limit_and_ik_branch_jump():
         assert "IK branch jump exceeds" in str(exc)
     else:
         raise AssertionError("discontinuous IK solution was accepted")
+
+
+def test_move_to_rejects_ik_branch_jump_from_far_home_seed():
+    cell = FakeCell()
+    cell.q = np.zeros(6)
+    calls = []
+    cell.solve = lambda position, seed=None, enforce_branch=False: (
+        calls.append((np.asarray(seed).copy(), enforce_branch))
+        or np.array([3.517, -1.31, 1.925, -2.186, 1.569, 1.946])
+    )
+    cell.move_joints = lambda q_goal: (_ for _ in ()).throw(
+        AssertionError("a large branch jump must be rejected before motion")
+    )
+
+    try:
+        Cell.move_to(cell, "home", cell.configured_targets()["home"])
+    except RuntimeError as exc:
+        assert "IK branch jump exceeds 0.5 rad during home" in str(exc)
+        assert "3.517" in str(exc)
+    else:
+        raise AssertionError("move_to accepted a distant IK solution")
+
+    assert len(calls) == 2
+    assert np.array_equal(calls[0][0], np.zeros(6))
+    assert calls[0][1] is True
+    assert np.array_equal(calls[1][0], np.zeros(6))
+    assert calls[1][1] is False
+
+
+def test_move_to_accepts_adjacent_ik_solution():
+    cell = FakeCell()
+    cell.q = np.zeros(6)
+    goal = np.array([0.25, -0.1, 0.2, 0.0, 0.1, -0.15])
+    calls = []
+    moves = []
+    cell.solve = lambda position, seed=None, enforce_branch=False: (
+        calls.append((np.asarray(seed).copy(), enforce_branch)) or goal.copy()
+    )
+    cell.move_joints = lambda q_goal: moves.append(np.asarray(q_goal).copy())
+    expected_result = {"position_error_m": 0.001, "orientation_error_degrees": 0.1}
+    cell.settle = lambda position: expected_result
+
+    result = Cell.move_to(cell, "home", cell.configured_targets()["home"])
+
+    assert result is expected_result
+    assert len(calls) == 1 and calls[0][1] is True
+    assert len(moves) == 1 and np.array_equal(moves[0], goal)
 
 
 def test_each_stepping_loop_aborts_when_step_raises():
@@ -1184,6 +1684,63 @@ def test_task_aborts_when_simulation_stops_during_step():
         raise AssertionError("task continued after CoppeliaSim stopped")
 
 
+def test_runtime_failure_classification_distinguishes_remote_and_sim_errors():
+    assert pick_and_place.classify_runtime_failure(TimeoutError("request timed out")) == (
+        "ZMQ/Remote API timeout"
+    )
+    assert pick_and_place.classify_runtime_failure(
+        RuntimeError("Lua script error")
+    ) == "CoppeliaSim Lua/script error"
+    assert pick_and_place.classify_runtime_failure(
+        RuntimeError("CoppeliaSim stopped during task execution."), 0
+    ) == "CoppeliaSim already stopped"
+    assert "possible blocked/disconnected call" in pick_and_place.classify_runtime_failure(
+        RuntimeError("Remote API connection closed")
+    )
+
+
+def test_kinematic_probe_step_logs_joint_pose_tcp_and_collision_state():
+    cell = Cell.__new__(Cell)
+    cell.q = np.zeros(6)
+    cell.bounds = np.column_stack(([-1.0] * 6, [1.0] * 6))
+    cell.task_cfg = {
+        "joint_speed": 1.0,
+        "minimum_joint_move_duration": 0.1,
+    }
+    cell.robot_cfg = {
+        "maximum_joint_velocity_rad_s": [1.0] * 6,
+        "maximum_joint_acceleration_rad_s2": [10.0] * 6,
+    }
+    cell.scene = type(
+        "Scene", (), {"simulation": type("Simulation", (), {"timeStep": 0.1})()}
+    )()
+    cell.arm = type(
+        "Arm",
+        (),
+        {"chain": lambda self, q: (np.asarray(q[:3], float), None)},
+    )()
+    cell.tcp = Fake([0, 0, 0, 0, 0, 0, 1])
+    commanded = []
+    cell.command = lambda q: commanded.append(np.asarray(q, float).copy())
+    cell.measured_joint_positions = lambda: commanded[-1].copy()
+    cell.step = lambda: None
+    cell._last_collision_result = {"status": "checked", "collisions": [], "query_count": 4}
+    output = StringIO()
+    goal = np.array([0.01, 0, 0, 0, 0, 0])
+
+    with redirect_stdout(output):
+        Cell.move_joints(cell, goal, diagnostic_label="kinematic probe")
+
+    diagnostics = output.getvalue()
+    assert "kinematic probe step 1/1" in diagnostics
+    assert "q_seed=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]" in diagnostics
+    assert "q_goal=[0.01, 0.0, 0.0, 0.0, 0.0, 0.0]" in diagnostics
+    assert "tracking_error_rad=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]" in diagnostics
+    assert "predicted_TCP_commanded_m" in diagnostics
+    assert "measured_TCP_m" in diagnostics
+    assert "collision_result={'status': 'checked'" in diagnostics
+
+
 def test_main_cleans_up_after_external_simulation_stop():
     class Simulation:
         state = 0
@@ -1254,6 +1811,9 @@ def test_main_cleans_up_after_external_simulation_stop():
         def validate_targets(self):
             self.validated_tool_yaw_degrees = 0.0
 
+        def report_robot_binding(self):
+            pass
+
         def command(self, joints):
             pass
 
@@ -1262,6 +1822,7 @@ def test_main_cleans_up_after_external_simulation_stop():
             raise RuntimeError("CoppeliaSim stopped during task execution.")
 
     output = StringIO()
+    error_output = StringIO()
     with tempfile.TemporaryDirectory() as directory:
         with patch.dict(sys.modules, {"sim": sim, "sim.zmqremoteapi": remote_module}):
             with patch.object(pick_and_place, "Cell", StoppingCell):
@@ -1271,7 +1832,8 @@ def test_main_cleans_up_after_external_simulation_stop():
                 ):
                     try:
                         with redirect_stdout(output):
-                            pick_and_place.main([])
+                            with redirect_stderr(error_output):
+                                pick_and_place.main([])
                     except RuntimeError as exc:
                         assert "stopped during task execution" in str(exc)
                     else:
@@ -1291,9 +1853,13 @@ def test_main_cleans_up_after_external_simulation_stop():
     assert len(clients) == 1 and clients[0].cleaned
     report = output.getvalue()
     assert "Remote API endpoint: 127.0.0.1:24020" in report
-    assert "Simulation state: stopped (0)" in report
+    assert "Simulation state raw value: 0" in report
+    assert "[cleanup] ZMQRemoteAPI.cleanup returned" in report
     assert "Scene: LabForge" in report
     assert "Required scene paths resolved:" in report
+    assert "[cleanup] simulation already stopped" in report
+    assert "[cleanup] ZMQRemoteAPI.cleanup returned" in report
+    assert "[runtime-failure] full Python traceback" in error_output.getvalue()
 
 
 def test_home_only_mode_starts_moves_home_and_stops_without_running_task():
@@ -1355,6 +1921,9 @@ def test_home_only_mode_starts_moves_home_and_stops_without_running_task():
         def validate_targets(self):
             self.validated_tool_yaw_degrees = 0.0
 
+        def report_robot_binding(self):
+            events.append("report-robot-binding")
+
         def initialize_runtime_motion(self):
             events.append("initialize-runtime-motion")
 
@@ -1389,12 +1958,16 @@ def run_tests():
         test_task_stops_when_bilateral_contact_is_missing,
         test_task_code_has_no_parenting_or_tube_pose_shortcut,
         test_contact_grasp_requires_dynamic_respondable_bilateral_evidence,
+        test_grasp_verification_rejects_sliding_tube_with_contacts_present,
+        test_grasp_verification_accepts_stable_pose_with_one_mm_drift,
+        test_grasp_pose_rotation_limit_is_five_degrees,
         test_gripper_closure_stops_at_contact_and_fails_at_step_limit,
         test_rg2_signal_mapping_keeps_embedded_script_as_joint_writer,
         test_release_requires_contacts_to_end_without_parenting,
         test_contact_reader_uses_dynamics_pairs_and_fails_closed,
         test_contact_geometry_configuration_enables_dynamic_contact_surfaces,
         test_empty_tool_path_check_keeps_gripper_and_tube_stationary,
+        test_verbose_motion_diagnostics_print_for_one_fake_move,
         test_preflight_resolves_required_scene_objects,
         test_preflight_reports_missing_scene_objects,
         test_preflight_surfaces_unexpected_api_errors,
@@ -1405,6 +1978,7 @@ def run_tests():
         test_build_rejects_existing_workcell_objects_before_modifying_scene,
         test_cli_modes_are_mutually_exclusive,
         test_configuration_loads_all_project_files,
+        test_configured_home_target_matches_workspace_home,
         test_configuration_rejects_attachment_grasp_model,
         test_configuration_rejects_missing_required_scene_path,
         test_configuration_rejects_wrong_units_and_types,
@@ -1422,16 +1996,25 @@ def run_tests():
         test_saved_trial_loader_validates_records_and_identity,
         test_trial_aggregate_counts_exactly_27_of_30_but_collision_blocks_gate,
         test_trial_aggregate_passes_27_of_30_only_without_collisions,
+        test_fake_three_trial_batch_injects_one_failure_and_aggregates_two_successes,
+        test_offline_failure_modes_finalize_and_leave_fake_simulator_stopped,
         test_incomplete_trial_identifiers_block_repeatability_gate,
         test_empty_trial_aggregate_does_not_pass_gate,
         test_motion_uses_configured_joint_speed,
         test_task_state_machine_accepts_sequence_and_rejects_illegal_transition,
         test_failed_task_does_not_run_later_stages,
         test_collision_detected_and_query_failure_stop_motion,
+        test_non_adjacent_ur5_link_collision_raises,
+        test_ur5_rg2_inter_model_collision_raises,
+        test_finger_tube_contact_is_allowed_in_grasp_state,
+        test_finger_tube_contact_in_home_state_raises,
+        test_ur5_base_table_mounting_pair_is_whitelisted,
         test_runtime_startup_holds_measured_nonzero_joint_pose_not_stale_cache,
         test_runtime_startup_joint_hold_fails_on_stability_timeout,
         test_collision_whitelist_allows_only_exact_grasp_contact_pairs,
         test_motion_rejects_joint_limit_and_ik_branch_jump,
+        test_move_to_rejects_ik_branch_jump_from_far_home_seed,
+        test_move_to_accepts_adjacent_ik_solution,
         test_each_stepping_loop_aborts_when_step_raises,
         test_robot_joint_snapshot_accepts_audit_match,
         test_robot_joint_snapshot_rejects_reordered_paths_and_wrong_types,
@@ -1442,6 +2025,8 @@ def run_tests():
         test_cleanup_stops_simulation_after_partial_start,
         test_cleanup_leaves_stopped_simulation_alone,
         test_task_aborts_when_simulation_stops_during_step,
+        test_runtime_failure_classification_distinguishes_remote_and_sim_errors,
+        test_kinematic_probe_step_logs_joint_pose_tcp_and_collision_state,
         test_main_cleans_up_after_external_simulation_stop,
         test_home_only_mode_starts_moves_home_and_stops_without_running_task,
     )

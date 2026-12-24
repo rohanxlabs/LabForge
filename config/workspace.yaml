@@ -14,7 +14,7 @@ racks:
   destination:
     position: [0.20, 0.15, 0.775]
 targets:
-  home: [0.0, -0.05, 0.95]
+  home: [0.0, 0.15, 1.07]
   pick: [-0.20, 0.15, 0.90]
   place: [0.20, 0.15, 0.90]
 # Coordinates are conceptual placeholders. Validate reachability after robot selection.
