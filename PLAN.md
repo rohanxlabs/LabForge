@@ -51,12 +51,12 @@ The starter configuration contains example dimensions and coordinates so the pro
 | Tube outside diameter | 16 mm | Confirm chosen tube |
 | Tube orientation | Vertical | Confirm scene/grasp design |
 | Tube mass | 10 g | Replace with measured or sourced value |
-| Robot model | Not selected | Audit the installed CoppeliaSim Model Browser |
-| Gripper model | Not selected | Audit available grippers and compatibility |
+| Robot model | UR5 used by the prototype | Validate the joint map, reach, collision geometry, and tool frame before treating it as final |
+| Gripper model | RG2 used by the prototype | Resolve observed asymmetry/collision concerns and validate a contact grasp before treating it as final |
 | Source/destination coordinates | Provisional YAML values | Finalize after robot selection and workspace layout |
-| Physics engine | Not selected | Check installed CoppeliaSim options and test behaviour |
+| Physics engine | CoppeliaSim; workcell physics settings not baselined | Record settings and validate contact behaviour |
 
-Do not write robot-specific joint code until the actual robot model, joint names, joint limits, end-effector frame, and gripper interface have been inspected.
+The UR5 and RG2 have been audited and used in a prototype, but their suitability for the final workcell is not yet approved. Keep model paths, frames, and dimensions provisional until runtime checks and workcell measurements confirm them.
 
 ## 3. System architecture at a glance
 
@@ -721,38 +721,34 @@ For each run, record where practical:
 
 Keep logs and machine-readable results in `results/`; keep selected screenshots and videos in `media/`. Do not commit large generated logs or temporary simulator files unless intentionally selected as project evidence.
 
-## 13. Build roadmap and gates
+## 13. Implementation roadmap and gates
 
-The project will be built in the following order. Each phase has an exit condition; we do not move to robot-specific implementation before the relevant earlier checks pass.
+The prototype already connects to CoppeliaSim and completes one fixed-pose transfer using an attachment shortcut. The work below turns that demonstration into a reproducible, testable simulation. Keep the phases in order; do not claim a physics grasp or final acceptance from the prototype result.
 
-| Phase | Work | Exit condition |
+| Phase | Work package | Exit gate |
 |---|---|---|
-| 0. Project foundation | Extract starter, open in VS Code, inspect Python version, install basic dependencies, validate YAML | Starter config validator passes |
-| 1. CoppeliaSim environment audit | Record CoppeliaSim version, inspect Remote API v2 availability, inspect Model Browser arm/gripper assets | Version/API notes and asset audit completed |
-| 2. Robot and gripper selection | Compare installed candidates, select compatible pair, inspect joint hierarchy and tool frame | Robot/gripper selection documented |
-| 3. Workcell design | Finalize table, robot base, source/destination, tube dimensions and coordinate frames | Workspace and object contract approved |
-| 4. Scene creation | Assemble/reuse robot and gripper models, create tube and fixtures, save `.ttt` scene | Scene opens and required objects are visible |
-| 5. Python connection | Implement Remote API v2 adapter, connect/status/step/stop commands | Terminal connects and controls a test simulation |
-| 6. Scene validation | Resolve object paths, joints, targets and model state from Python | `doctor` and `status` pass against the actual scene |
-| 7. Basic robot control | Implement joint mapping, home pose, safe joint motion | Repeatable home and test movement |
-| 8. Gripper control | Implement open/close and first attachment-based grasp | Tube can be picked and retained through a basic transfer |
-| 9. Fixed pick-and-place | Implement the state machine and waypoint-based transfer | One full cycle can run from one terminal command |
-| 10. Verification and repeatability | Add placement measurement, logs, reset and repeated tests | Initial acceptance targets measured |
-| 11. Physics-based grasp | Replace the temporary attachment with contact-based grasping | Tube remains held through simulated contact |
-| 12. Advanced motion | Add IK, collision-aware planning, improved trajectories | Validated paths work in the final scene |
-| 13. Perception extension | Add camera/sensor-based tube or target detection if useful | Perception can be tested independently and integrated |
-| 14. Portfolio packaging | Clean README, architecture diagram, test results, demo video, setup instructions | Another person can reproduce the simulation from the repository |
+| 0. Scope and baseline | Confirm the v1 goal, physical dimensions, reference frames, and acceptance definition. Preserve the current live run as an attachment-mode baseline. | Inputs and acceptance criteria are recorded; placeholder measurements are clearly labeled. |
+| 1. Reproducible scene lifecycle | Define supported build/run modes; add preflight for endpoint, scene state, required objects, and duplicate models; make reset and cleanup predictable. | A fresh build and a repeat run both work without manual scene cleanup or duplicate-object failure. |
+| 2. Workcell and robot integration | Validate UR5 joint paths/limits, tool frame, mounting orientation, reach, fixtures, and tube geometry. Move runtime-critical paths and parameters into validated configuration. | A saved scene passes preflight; home, source, and destination targets are reachable and verified in the simulator. |
+| 3. Motion and task reliability | Separate task sequencing from simulator calls; define explicit task states and failure recovery; test IK, trajectory continuity, safe heights, and collision checks. | Unit/integration tests pass and the robot can execute the fixed path with no unintended collision. |
+| 4. Gripper and physics grasp | Investigate RG2 asymmetry and collision observations. Retain attachment mode only as an explicit baseline; implement a dynamic tube and contact-based grasp, or document and validate a replacement gripper. | The tube stays held through lift/transfer using contact only, with no parent/reparent shortcut. |
+| 5. Measurement and repeatability | Automate reset, repeated runs, per-stage/result logging, placement measurement, and failure capture. Align runtime checks with the accepted project thresholds. | At least 27/30 successful trials, placement error under 5 mm, zero unintended collisions, and results saved for every trial. |
+| 6. Reproducible delivery | Update setup/run docs, configuration examples, model provenance/licensing, and a short demonstration; keep generated run data controlled. | A clean checkout can be configured and run by following the README, and the evidence matches the reported result. |
 
-### Phase 1 is the immediate next step
+### Phase 0 decisions and Phase 1 first tasks
 
-Do not generate a robot-specific scene or commit to a particular robot until these details are known:
+Before finalizing the workcell, record the chosen tube and rack dimensions, mass, orientation, source/destination reference points, and permitted tolerance. Until then, keep the current 100 mm × 16 mm × 10 g tube and workspace coordinates labeled as provisional.
 
-1. Exact CoppeliaSim version installed.
-2. Whether the installed setup supports the planned ZeroMQ Remote API v2 workflow.
-3. Available robot-arm models in the installed Model Browser.
-4. Available gripper models and their control interfaces.
+The first implementation increment is Phase 1:
 
-Once the asset audit is complete, we can select the robot and define the actual object paths and joint names.
+1. Specify whether the application builds a scene from blank or runs a prepared scene; avoid an ambiguous mixture.
+2. Make preflight report the connected endpoint, simulation state, scene identity, and missing/duplicate required objects before motion.
+3. Ensure the chosen run mode can be repeated after the script saves `LabForge.ttt`; currently the builder rejects an existing `/UR5` or `/RG2`.
+4. Test success and failure cleanup, including an interrupted run, without silently leaving the simulation active.
+
+**Implementation status:** `src.pick_and_place` now has explicit `--build-scene` and `--preflight` modes. The default run reloads the saved scene before execution, and preflight checks required object paths without starting motion. Offline tests and live saved-scene preflight pass. The updated full run path and interruption cleanup still need validation before Phase 1 is complete.
+
+Do not begin camera perception or real-hardware control in this milestone. They are optional follow-on projects after fixed-pose simulation passes the gates above.
 
 ## 14. Development workflow for every feature
 
@@ -801,23 +797,20 @@ This keeps debugging local: a failed task can be traced to connection, scene map
 
 ## 16. Current state versus planned state
 
-| Area | Current state |
+| Area | Current evidence/state |
 |---|---|
-| Initial project scaffold | Created |
-| Starter YAML configuration | Created with provisional values |
-| Basic configuration validator | Included in starter |
-| Final robot model | Not selected |
-| Final gripper model | Not selected |
-| Final CoppeliaSim scene | Not created |
-| Remote API connection code | Not implemented |
-| Terminal CLI commands | Planned, not implemented |
-| Robot joint control | Not implemented |
-| Gripper control | Not implemented |
-| Pick-and-place state machine | Planned, not implemented |
-| Physics-based grasp | Not implemented |
-| Test and result pipeline | Planned, not implemented |
+| Simulator/API | CoppeliaSim Edu 4.11 and Remote API v2 connection/synchronized stepping were tested. |
+| Robot/gripper assets | UR5 and RG2 were audited and used by the prototype; final suitability and RG2 contact behavior remain open. |
+| Prototype scene | `--build-scene` builds and saves `simulation/scenes/LabForge.ttt`; live `--preflight` loaded and validated the saved scene. The updated full run path is not yet live-tested. |
+| Fixed-pose transfer | One live end-to-end attachment-mode run passed on 2026-12-24 with 0.1 mm measured placement error. This does not establish contact grasping or repeatability. |
+| Robot motion/IK | Implemented in the prototype; broader unit, collision, and path-safety validation remains. |
+| Gripper | RG2 signal control is used; the tube is attached to the gripper. A physics-based grasp has not been demonstrated. |
+| Configuration | Workspace and tube YAML exist, but values are provisional and several robot details remain hardcoded. |
+| Tests | A fake-simulator full-sequence test exists. A repeated live test and acceptance report are not yet implemented. |
+| Application interface | Prototype is launched as a Python module; the planned doctor/status/run CLI is not implemented. |
+| Documentation | README and this roadmap distinguish the prototype from the physics-based goal; other architecture notes still need reconciliation. |
 
-This distinction is intentional. The plan describes the target system and build sequence; it must not be mistaken for proof that the simulator is already connected or that the robot has completed a transfer.
+Treat prototype measurements as evidence for that run only. Do not report them as repeatability, collision-safety, or physics-grasp results.
 
 ## 17. Key engineering decisions
 
@@ -825,9 +818,9 @@ This distinction is intentional. The plan describes the target system and build 
 2. **The terminal is the operator interface.** Users should not need to manually trigger each robot movement in the CoppeliaSim UI.
 3. **Use a single Remote API adapter.** Simulator-specific calls stay in one layer.
 4. **Use synchronized stepping for deterministic task execution and tests**, where supported by the installed API version.
-5. **Inspect installed assets before selecting the robot.** No model availability is assumed.
+5. **Treat UR5/RG2 as prototype assets, not yet a validated final pair.** Confirm reach, frame alignment, mount geometry, collision behavior, and grasp performance before freezing the selection.
 6. **Keep all geometry, poses, object paths, and motion limits in configuration.**
-7. **Start with fixed targets and a simple validated path.** Add IK, collision-aware planning, perception, and more realistic grasp physics in later phases.
+7. **Start with fixed targets.** Validate the existing IK and path before adding more advanced planning; defer perception until fixed-pose operation is reliable.
 8. **Label simulation shortcuts honestly.** An attachment-based demo is not the same as a physics-based grasp.
 9. **Measure performance.** Success rate and placement error must be calculated from recorded simulator state.
 10. **Keep hardware deployment separate.** A successful simulation does not by itself validate a real robot, gripper, or laboratory safety system.
@@ -838,12 +831,11 @@ This distinction is intentional. The plan describes the target system and build 
 
 The first complete milestone is achieved when:
 
-- CoppeliaSim opens the saved LabForge scene.
-- A Python command from the VS Code terminal connects to it.
-- Python verifies the selected robot, gripper, tube, source, and destination.
-- The robot moves to a validated home pose.
-- One terminal command executes the complete fixed-position tube transfer.
-- Python verifies and records the final tube placement.
-- The run can be repeated and its outcome inspected from saved logs and a video.
+- A clean start or documented prepared-scene workflow connects to CoppeliaSim and validates the expected scene before motion.
+- Robot, gripper, tube, fixtures, frames, and configuration are validated against the chosen workcell.
+- A terminal command runs the fixed-position task with explicit stages, safe failure handling, and no unintended collision.
+- The tube is picked and placed using simulated contact, not an object-parenting shortcut.
+- Placement is measured against a documented reference point; the repeated-trial targets in Phase 5 pass.
+- Run configuration, outcome, measurements, and failure details are saved and reproducible from the README.
 
-**End goal:** A reproducible, documented, code-first robotics simulation that can be demonstrated and reviewed as an engineering portfolio project.
+**End goal:** A reproducible, documented, code-first robotics simulation. Attachment-mode success is useful prototype evidence but does not satisfy this physics-based milestone.

@@ -8,5 +8,5 @@ project:
 development:
   scene_name: LabForge
   scene_file: simulation/scenes/LabForge.ttt
-  robot_model: not_selected
-  gripper_model: not_selected
+  robot_model: UR5 prototype
+  gripper_model: RG2 prototype

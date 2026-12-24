@@ -10,7 +10,7 @@ A code-first CoppeliaSim project for a fixed-position, single test-tube pick-and
 - Existing CoppeliaSim robot models will be evaluated and reused where suitable
 
 ## Project status
-**Connection validation complete:** CoppeliaSim Edu 4.11 connected through ZeroMQ Remote API v2; synchronized stepping completed 10/10 steps and the simulation and API client shut down cleanly. Robot and gripper selection, model-browser inspection, and scene creation remain pending.
+**Prototype verified once:** CoppeliaSim Edu 4.11 connected through ZeroMQ Remote API v2. The UR5/RG2 prototype completed one fixed-pose pick-and-place run on 2026-12-24 with 0.1 mm measured placement error. The tube was parented to the gripper during transfer, so this is not a physics-based grasp or a repeatability result. Robot/gripper suitability and workcell dimensions are still provisional. The new preflight successfully loaded and validated the saved scene live; the updated full run path still needs an end-to-end check. See [PLAN.md](PLAN.md) for the implementation roadmap and acceptance gates.
 
 ## Quick start
 1. Install CoppeliaSim and open it once.
@@ -34,8 +34,26 @@ A code-first CoppeliaSim project for a fixed-position, single test-tube pick-and
    The v2 broker uses port `24020` by default. Override `COPPELIASIM_HOST` or `COPPELIASIM_PORT` in `.env` if your setup uses a different endpoint.
    Run this after activating `.venv`; an unactivated shell may resolve a global Python that does not have the project dependencies. If needed, use `.\.venv\Scripts\python.exe -m src.smoke_test`.
 
-## Important next step
-Open CoppeliaSim's Model Browser and inspect the robot arms and grippers actually available in your installation. We will select the robot before writing robot-specific import, joint and IK code.
+## Current prototype
+The prototype uses UR5 + RG2 and builds the workcell from code. Start CoppeliaSim with the ZMQ Remote API v2 add-on enabled.
+
+```powershell
+# First time, or after changing the workcell builder: open a new empty, stopped scene.
+.\.venv\Scripts\python.exe -m src.pick_and_place --build-scene
+
+# Preflight the saved scene without moving the robot.
+.\.venv\Scripts\python.exe -m src.pick_and_place --preflight
+
+# Load the saved scene and execute a fresh cycle.
+.\.venv\Scripts\python.exe -m src.pick_and_place
+```
+
+The default run and `--preflight` load `simulation/scenes/LabForge.ttt`, replacing the scene currently open in CoppeliaSim. Save any scene you need before using them. Each run reloads the saved initial state so the tube starts at the source; use `--build-scene` only from a new empty scene.
 
 ## Design assumptions
 The dimensions in `config/` are provisional placeholders, not measured specifications. Replace them when the actual tube and rack dimensions are known.
+
+## Prototype verification
+The live attachment-mode cycle passed once. Do not interpret it as proof of contact grasping, collision safety, or repeatability. The current placement check allows 15 mm; the project target remains under 5 mm and must be enforced as part of the planned verification work.
+
+Offline check (fake simulator, no physics): `python -m tests.test_pick_and_place`
