@@ -876,7 +876,40 @@ def test_verbose_motion_diagnostics_print_for_one_fake_move():
     assert "[verbose-motion] measured joint positions:" in text
     assert "[verbose-motion] per-joint tracking error measured-commanded:" in text
     assert "[verbose-motion] final: PASS" in text
+    assert "q_seed: [0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000]" in text
+    assert "q_goal: [0.100000, -0.100000, 0.100000, 0.000000, 0.050000, -0.050000]" in text
     assert not any(event[0] == "jaw" for event in cell.events)
+
+
+def test_verbose_motion_off_has_no_diagnostic_lines():
+    cell = FakeCell()
+    cell.verbose_motion = False
+    cell.tool_down = np.eye(3)
+    q_goal = np.array([0.1, -0.1, 0.1, 0.0, 0.05, -0.05])
+    target = cell.arm.chain(q_goal)[0]
+    cell.solve = lambda position, seed=None, enforce_branch=False: q_goal.copy()
+
+    class Joint:
+        def __init__(self):
+            self.joint = self
+            self.position = 0.0
+            self.targetPosition = 0.0
+
+    cell.joints = [Joint() for _ in range(6)]
+
+    def command(q):
+        cell.q_now = np.asarray(q, float)
+        for joint, value in zip(cell.joints, cell.q_now):
+            joint.joint.position = float(value)
+            joint.targetPosition = float(value)
+
+    cell.command = command
+
+    output = StringIO()
+    with redirect_stdout(output):
+        Cell.move_to(cell, "diagnostic test move", target)
+
+    assert "[verbose-motion]" not in output.getvalue()
 
 
 def test_preflight_resolves_required_scene_objects():
@@ -1968,6 +2001,7 @@ def run_tests():
         test_contact_geometry_configuration_enables_dynamic_contact_surfaces,
         test_empty_tool_path_check_keeps_gripper_and_tube_stationary,
         test_verbose_motion_diagnostics_print_for_one_fake_move,
+        test_verbose_motion_off_has_no_diagnostic_lines,
         test_preflight_resolves_required_scene_objects,
         test_preflight_reports_missing_scene_objects,
         test_preflight_surfaces_unexpected_api_errors,

@@ -1102,14 +1102,19 @@ class Cell:
         predicted_tcp = self.arm.chain(q_goal)[0]
         measured = self._measured_joint_positions()
         tracking_error = measured - q_goal if measured.size == q_goal.size else np.asarray([], float)
+        def format_vector(values):
+            return "[" + ", ".join(f"{float(value):.6f}" for value in values) + "]"
         print(f"[verbose-motion] label: {context['label']}")
-        print(f"[verbose-motion] q_seed: {q_seed.tolist()}")
-        print(f"[verbose-motion] q_goal: {q_goal.tolist()}")
+        print(f"[verbose-motion] q_seed: {format_vector(q_seed)}")
+        print(f"[verbose-motion] q_goal: {format_vector(q_goal)}")
         print(f"[verbose-motion] max|q_goal - q_seed|: {float(np.max(np.abs(q_goal - q_seed))):.12g} rad")
         print(f"[verbose-motion] predicted TCP: {np.asarray(predicted_tcp, float).tolist()} m")
         print(f"[verbose-motion] requested target position: {np.asarray(expected, float).tolist()} m")
-        print(f"[verbose-motion] measured joint positions: {measured.tolist()}")
-        print(f"[verbose-motion] per-joint tracking error measured-commanded: {tracking_error.tolist()} rad")
+        print(f"[verbose-motion] measured joint positions: {format_vector(measured)}")
+        print(
+            "[verbose-motion] per-joint tracking error measured-commanded: "
+            f"{format_vector(tracking_error)} rad"
+        )
         passed = position_error is not None and np.isfinite(position_error) and position_error < tolerance
         print(f"[verbose-motion] final: {'PASS' if passed else 'FAIL'} "
               f"(TCP position error={position_error if position_error is not None else 'unavailable'} m, "
