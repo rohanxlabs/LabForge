@@ -10,3 +10,7 @@ development:
   scene_file: simulation/scenes/LabForge.ttt
   robot_model: UR5 prototype
   gripper_model: RG2 prototype
+
+remote_api:
+  default_host: 127.0.0.1
+  default_port: 24020

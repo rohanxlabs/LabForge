@@ -1,6 +1,6 @@
-# LabForge — Project Architecture & Implementation Plan
+﻿# LabForge â€” Project Architecture & Implementation Plan
 
-> **Project:** LabForge — Test-Tube Pick-and-Place Robot
+> **Project:** LabForge â€” Test-Tube Pick-and-Place Robot
 > **Document:** System plan, software architecture, simulator integration, and build roadmap
 > **Status:** Initial engineering plan
 > **Development environment:** Windows 11, VS Code, Python, CoppeliaSim
@@ -41,7 +41,7 @@ The first milestone is a **reliable, repeatable simulation**, not a real laborat
 | Operator interface | VS Code terminal |
 | Build approach | Design first, implement in stages, validate each stage |
 
-### Provisional assumptions — verify before final scene dimensions
+### Provisional assumptions â€” verify before final scene dimensions
 
 The starter configuration contains example dimensions and coordinates so the project can be structured and validated. They are **not final engineering measurements**.
 
@@ -63,57 +63,57 @@ The UR5 and RG2 have been audited and used in a prototype, but their suitability
 LabForge is split into four main layers.
 
 ```text
-┌──────────────────────────────────────────────────────────────┐
-│                    OPERATOR / VS CODE                         │
-│                                                              │
-│  PowerShell terminal                                          │
-│  python -m src.cli doctor                                     │
-│  python -m src.cli status                                     │
-│  python -m src.cli pick-place                                 │
-└────────────────────────────┬─────────────────────────────────┘
-                             │ command-line arguments
-                             ▼
-┌──────────────────────────────────────────────────────────────┐
-│                    PYTHON APPLICATION                         │
-│                                                              │
-│  CLI                                                          │
-│   └── Application / command handlers                          │
-│        ├── Configuration loader                               │
-│        ├── Task controller (pick-and-place state machine)     │
-│        ├── Robot-arm interface                                │
-│        ├── Gripper interface                                  │
-│        ├── Motion / waypoint planner                          │
-│        ├── Scene and object validation                        │
-│        ├── Result verification                                │
-│        └── Logging and run reports                            │
-└────────────────────────────┬─────────────────────────────────┘
-                             │ Python Remote API client
-                             │ ZeroMQ Remote API v2
-                             ▼
-┌──────────────────────────────────────────────────────────────┐
-│                 COPPELIASIM CONNECTION                        │
-│                                                              │
-│  Connection/session adapter                                   │
-│  Scene adapter                                                │
-│  Simulation control                                           │
-│  Object and joint access                                      │
-│  Synchronized simulation stepping                             │
-└────────────────────────────┬─────────────────────────────────┘
-                             │ ZeroMQ interface
-                             ▼
-┌──────────────────────────────────────────────────────────────┐
-│                    COPPELIASIM SCENE                          │
-│                                                              │
-│  Robot arm + joints + end effector                            │
-│  Gripper + finger joints                                      │
-│  Test tube                                                    │
-│  Source fixture                                               │
-│  Destination fixture                                          │
-│  Table / floor / environment                                  │
-│  Collision objects and optional sensors                      │
-│                                                              │
-│  Physics, rendering, collisions, and simulated object motion  │
-└──────────────────────────────────────────────────────────────┘
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚                    OPERATOR / VS CODE                         â”‚
+â”‚                                                              â”‚
+â”‚  PowerShell terminal                                          â”‚
+â”‚  python -m src.cli doctor                                     â”‚
+â”‚  python -m src.cli status                                     â”‚
+â”‚  python -m src.cli pick-place                                 â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                             â”‚ command-line arguments
+                             â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚                    PYTHON APPLICATION                         â”‚
+â”‚                                                              â”‚
+â”‚  CLI                                                          â”‚
+â”‚   â””â”€â”€ Application / command handlers                          â”‚
+â”‚        â”œâ”€â”€ Configuration loader                               â”‚
+â”‚        â”œâ”€â”€ Task controller (pick-and-place state machine)     â”‚
+â”‚        â”œâ”€â”€ Robot-arm interface                                â”‚
+â”‚        â”œâ”€â”€ Gripper interface                                  â”‚
+â”‚        â”œâ”€â”€ Motion / waypoint planner                          â”‚
+â”‚        â”œâ”€â”€ Scene and object validation                        â”‚
+â”‚        â”œâ”€â”€ Result verification                                â”‚
+â”‚        â””â”€â”€ Logging and run reports                            â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                             â”‚ Python Remote API client
+                             â”‚ ZeroMQ Remote API v2
+                             â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚                 COPPELIASIM CONNECTION                        â”‚
+â”‚                                                              â”‚
+â”‚  Connection/session adapter                                   â”‚
+â”‚  Scene adapter                                                â”‚
+â”‚  Simulation control                                           â”‚
+â”‚  Object and joint access                                      â”‚
+â”‚  Synchronized simulation stepping                             â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                             â”‚ ZeroMQ interface
+                             â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚                    COPPELIASIM SCENE                          â”‚
+â”‚                                                              â”‚
+â”‚  Robot arm + joints + end effector                            â”‚
+â”‚  Gripper + finger joints                                      â”‚
+â”‚  Test tube                                                    â”‚
+â”‚  Source fixture                                               â”‚
+â”‚  Destination fixture                                          â”‚
+â”‚  Table / floor / environment                                  â”‚
+â”‚  Collision objects and optional sensors                      â”‚
+â”‚                                                              â”‚
+â”‚  Physics, rendering, collisions, and simulated object motion  â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
 ```
 
 ### Responsibility boundaries
@@ -160,49 +160,49 @@ Do not mix version 1 examples and version 2 examples in the same client implemen
 
 ```text
 User opens CoppeliaSim
-        │
-        ▼
+        â”‚
+        â–¼
 User opens the LabForge .ttt scene
-        │
-        ▼
+        â”‚
+        â–¼
 CoppeliaSim Remote API v2 service is available
-        │
-        ▼
+        â”‚
+        â–¼
 User opens the LabForge folder in VS Code
-        │
-        ▼
+        â”‚
+        â–¼
 User activates the project's Python environment
-        │
-        ▼
+        â”‚
+        â–¼
 Terminal command starts the Python CLI
-        │
-        ▼
+        â”‚
+        â–¼
 CLI loads YAML configuration
-        │
-        ▼
+        â”‚
+        â–¼
 Connection adapter connects to CoppeliaSim
-        │
-        ▼
+        â”‚
+        â–¼
 Python validates scene objects and robot joints
-        │
-        ├── Validation failed ──► Print clear error; do not move
-        │
-        ▼
+        â”‚
+        â”œâ”€â”€ Validation failed â”€â”€â–º Print clear error; do not move
+        â”‚
+        â–¼
 Task controller receives the requested task
-        │
-        ▼
+        â”‚
+        â–¼
 Robot and gripper interfaces issue commands
-        │
-        ▼
+        â”‚
+        â–¼
 CoppeliaSim advances the simulation
-        │
-        ▼
+        â”‚
+        â–¼
 Python reads positions / states / task evidence
-        │
-        ▼
+        â”‚
+        â–¼
 Task result is verified and written to results/
-        │
-        ▼
+        â”‚
+        â–¼
 Connection is closed cleanly
 ```
 
@@ -239,34 +239,34 @@ CoppeliaSim owns the 3D scene, robot model, simulated joints, object contact, re
 
 ```text
 LabForgeScene
-│
-├── Environment
-│   ├── Ground
-│   └── WorkTable
-│
-├── Robot
-│   ├── Base
-│   ├── Arm joints and links
-│   ├── EndEffector
-│   └── ToolTip / TCP
-│
-├── Gripper
-│   ├── LeftFinger
-│   ├── RightFinger
-│   └── Finger joints / gripper control objects
-│
-├── Workcell
-│   ├── SourceFixture
-│   ├── SourcePickTarget
-│   ├── DestinationFixture
-│   └── DestinationPlaceTarget
-│
-├── Objects
-│   └── TestTube
-│
-└── Sensors (later phase)
-    ├── VisionSensor
-    └── Optional proximity / force sensing
+â”‚
+â”œâ”€â”€ Environment
+â”‚   â”œâ”€â”€ Ground
+â”‚   â””â”€â”€ WorkTable
+â”‚
+â”œâ”€â”€ Robot
+â”‚   â”œâ”€â”€ Base
+â”‚   â”œâ”€â”€ Arm joints and links
+â”‚   â”œâ”€â”€ EndEffector
+â”‚   â””â”€â”€ ToolTip / TCP
+â”‚
+â”œâ”€â”€ Gripper
+â”‚   â”œâ”€â”€ LeftFinger
+â”‚   â”œâ”€â”€ RightFinger
+â”‚   â””â”€â”€ Finger joints / gripper control objects
+â”‚
+â”œâ”€â”€ Workcell
+â”‚   â”œâ”€â”€ SourceFixture
+â”‚   â”œâ”€â”€ SourcePickTarget
+â”‚   â”œâ”€â”€ DestinationFixture
+â”‚   â””â”€â”€ DestinationPlaceTarget
+â”‚
+â”œâ”€â”€ Objects
+â”‚   â””â”€â”€ TestTube
+â”‚
+â””â”€â”€ Sensors (later phase)
+    â”œâ”€â”€ VisionSensor
+    â””â”€â”€ Optional proximity / force sensing
 ```
 
 This is a **logical hierarchy proposal**, not a claim that these exact objects already exist. The actual tree and object aliases will be adapted to the selected robot and gripper assets.
@@ -324,86 +324,86 @@ The existing starter project provides the initial configuration and package scaf
 
 ```text
 LabForge/
-│
-├── PLAN.md
-├── README.md
-├── requirements.txt
-├── .env.example
-│
-├── config/
-│   ├── project.yaml
-│   ├── workspace.yaml
-│   ├── test_tube.yaml
-│   ├── robot_config.yaml
-│   ├── simulator.yaml          # API host, port, connection options
-│   ├── scene_objects.yaml      # exact object paths and joint paths
-│   ├── motion.yaml             # speed, acceleration, clearance, tolerances
-│   └── task.yaml               # source, destination, task parameters
-│
-├── docs/
-│   ├── requirements.md
-│   ├── architecture.md
-│   ├── asset_audit.md
-│   ├── scene_contract.md
-│   ├── test_strategy.md
-│   └── decisions.md
-│
-├── simulation/
-│   ├── scenes/
-│   │   └── LabForge.ttt
-│   └── models/
-│       ├── robot/
-│       ├── gripper/
-│       └── fixtures/
-│
-├── scene_builder/
-│   ├── README.md
-│   └── build_scene.py           # add after asset and API audit
-│
-├── src/
-│   ├── __init__.py
-│   ├── cli.py                   # terminal entry point
-│   ├── app.py                   # application composition / command execution
-│   ├── config/
-│   │   └── loader.py
-│   ├── coppeliasim/
-│   │   ├── client.py            # connect / disconnect
-│   │   ├── simulation.py        # start / pause / stop / step
-│   │   ├── scene.py             # load or validate scene
-│   │   └── objects.py           # object lookup and handle registry
-│   ├── robot/
-│   │   ├── arm.py               # arm-level commands
-│   │   ├── joints.py            # joint mapping and state
-│   │   └── state.py
-│   ├── gripper/
-│   │   ├── driver.py            # open / close
-│   │   └── state.py
-│   ├── motion_planning/
-│   │   ├── waypoints.py
-│   │   ├── planner.py
-│   │   └── validation.py
-│   ├── task_controller/
-│   │   ├── states.py
-│   │   ├── pick_place.py
-│   │   └── verification.py
-│   ├── perception/              # later: camera and object detection
-│   └── utils/
-│       ├── logging_config.py
-│       └── units.py
-│
-├── tests/
-│   ├── unit/
-│   ├── integration/
-│   └── scenarios/
-│
-├── results/
-│   ├── logs/
-│   ├── reports/
-│   └── run_data/
-│
-└── media/
-    ├── screenshots/
-    └── videos/
+â”‚
+â”œâ”€â”€ PLAN.md
+â”œâ”€â”€ README.md
+â”œâ”€â”€ requirements.txt
+â”œâ”€â”€ .env.example
+â”‚
+â”œâ”€â”€ config/
+â”‚   â”œâ”€â”€ project.yaml
+â”‚   â”œâ”€â”€ workspace.yaml
+â”‚   â”œâ”€â”€ test_tube.yaml
+â”‚   â”œâ”€â”€ robot_config.yaml
+â”‚   â”œâ”€â”€ simulator.yaml          # API host, port, connection options
+â”‚   â”œâ”€â”€ scene_objects.yaml      # exact object paths and joint paths
+â”‚   â”œâ”€â”€ motion.yaml             # speed, acceleration, clearance, tolerances
+â”‚   â””â”€â”€ task.yaml               # source, destination, task parameters
+â”‚
+â”œâ”€â”€ docs/
+â”‚   â”œâ”€â”€ requirements.md
+â”‚   â”œâ”€â”€ architecture.md
+â”‚   â”œâ”€â”€ asset_audit.md
+â”‚   â”œâ”€â”€ scene_contract.md
+â”‚   â”œâ”€â”€ test_strategy.md
+â”‚   â””â”€â”€ decisions.md
+â”‚
+â”œâ”€â”€ simulation/
+â”‚   â”œâ”€â”€ scenes/
+â”‚   â”‚   â””â”€â”€ LabForge.ttt
+â”‚   â””â”€â”€ models/
+â”‚       â”œâ”€â”€ robot/
+â”‚       â”œâ”€â”€ gripper/
+â”‚       â””â”€â”€ fixtures/
+â”‚
+â”œâ”€â”€ scene_builder/
+â”‚   â”œâ”€â”€ README.md
+â”‚   â””â”€â”€ build_scene.py           # add after asset and API audit
+â”‚
+â”œâ”€â”€ src/
+â”‚   â”œâ”€â”€ __init__.py
+â”‚   â”œâ”€â”€ cli.py                   # terminal entry point
+â”‚   â”œâ”€â”€ app.py                   # application composition / command execution
+â”‚   â”œâ”€â”€ config/
+â”‚   â”‚   â””â”€â”€ loader.py
+â”‚   â”œâ”€â”€ coppeliasim/
+â”‚   â”‚   â”œâ”€â”€ client.py            # connect / disconnect
+â”‚   â”‚   â”œâ”€â”€ simulation.py        # start / pause / stop / step
+â”‚   â”‚   â”œâ”€â”€ scene.py             # load or validate scene
+â”‚   â”‚   â””â”€â”€ objects.py           # object lookup and handle registry
+â”‚   â”œâ”€â”€ robot/
+â”‚   â”‚   â”œâ”€â”€ arm.py               # arm-level commands
+â”‚   â”‚   â”œâ”€â”€ joints.py            # joint mapping and state
+â”‚   â”‚   â””â”€â”€ state.py
+â”‚   â”œâ”€â”€ gripper/
+â”‚   â”‚   â”œâ”€â”€ driver.py            # open / close
+â”‚   â”‚   â””â”€â”€ state.py
+â”‚   â”œâ”€â”€ motion_planning/
+â”‚   â”‚   â”œâ”€â”€ waypoints.py
+â”‚   â”‚   â”œâ”€â”€ planner.py
+â”‚   â”‚   â””â”€â”€ validation.py
+â”‚   â”œâ”€â”€ task_controller/
+â”‚   â”‚   â”œâ”€â”€ states.py
+â”‚   â”‚   â”œâ”€â”€ pick_place.py
+â”‚   â”‚   â””â”€â”€ verification.py
+â”‚   â”œâ”€â”€ perception/              # later: camera and object detection
+â”‚   â””â”€â”€ utils/
+â”‚       â”œâ”€â”€ logging_config.py
+â”‚       â””â”€â”€ units.py
+â”‚
+â”œâ”€â”€ tests/
+â”‚   â”œâ”€â”€ unit/
+â”‚   â”œâ”€â”€ integration/
+â”‚   â””â”€â”€ scenarios/
+â”‚
+â”œâ”€â”€ results/
+â”‚   â”œâ”€â”€ logs/
+â”‚   â”œâ”€â”€ reports/
+â”‚   â””â”€â”€ run_data/
+â”‚
+â””â”€â”€ media/
+    â”œâ”€â”€ screenshots/
+    â””â”€â”€ videos/
 ```
 
 ### 6.1 Module contracts
@@ -430,14 +430,14 @@ Keep dependencies flowing in one direction:
 
 ```text
 CLI
- └── Application
-      ├── Task controller
-      │    ├── Robot interface
-      │    ├── Gripper interface
-      │    ├── Motion planner
-      │    └── Verification
-      ├── Configuration
-      └── CoppeliaSim adapters
+ â””â”€â”€ Application
+      â”œâ”€â”€ Task controller
+      â”‚    â”œâ”€â”€ Robot interface
+      â”‚    â”œâ”€â”€ Gripper interface
+      â”‚    â”œâ”€â”€ Motion planner
+      â”‚    â””â”€â”€ Verification
+      â”œâ”€â”€ Configuration
+      â””â”€â”€ CoppeliaSim adapters
 ```
 
 The task controller should depend on the robot/gripper interfaces, not on low-level Remote API method names. Only the CoppeliaSim adapter should know the details of the chosen API client.
@@ -478,53 +478,53 @@ Every pose must state which reference frame it belongs to: world, robot base, to
 
 ```text
 CHECK_SCENE
-    │
-    ▼
+    â”‚
+    â–¼
 CONNECT_AND_VALIDATE
-    │
-    ▼
+    â”‚
+    â–¼
 HOME
-    │
-    ▼
+    â”‚
+    â–¼
 MOVE_TO_PRE_PICK
-    │
-    ▼
+    â”‚
+    â–¼
 APPROACH_TUBE
-    │
-    ▼
+    â”‚
+    â–¼
 ALIGN_GRIPPER
-    │
-    ▼
+    â”‚
+    â–¼
 CLOSE_GRIPPER
-    │
-    ▼
+    â”‚
+    â–¼
 VERIFY_GRASP
-    │
-    ▼
+    â”‚
+    â–¼
 LIFT_CLEAR
-    │
-    ▼
+    â”‚
+    â–¼
 TRANSFER_TO_DESTINATION
-    │
-    ▼
+    â”‚
+    â–¼
 APPROACH_PLACE
-    │
-    ▼
+    â”‚
+    â–¼
 LOWER_TUBE
-    │
-    ▼
+    â”‚
+    â–¼
 OPEN_GRIPPER
-    │
-    ▼
+    â”‚
+    â–¼
 VERIFY_PLACEMENT
-    │
-    ▼
+    â”‚
+    â–¼
 RETREAT
-    │
-    ▼
+    â”‚
+    â–¼
 RETURN_HOME
-    │
-    ▼
+    â”‚
+    â–¼
 RECORD_SUCCESS
 ```
 
@@ -561,7 +561,7 @@ Each state must define:
 
 This makes it clear where a run failed and prevents one long function from hiding errors.
 
-### 8.3 Motion strategy — build in levels
+### 8.3 Motion strategy â€” build in levels
 
 **Level 1: validated joint motion**
 
@@ -595,7 +595,7 @@ Do not start by adding every advanced planning feature at once. First establish 
 
 A test tube is narrow and can slip or collide with the gripper. Grasping must be treated as its own engineering task.
 
-### Stage A — controlled attachment for functional validation
+### Stage A â€” controlled attachment for functional validation
 
 For the first end-to-end demonstration, use a clearly documented simulator attachment/constraint method after the gripper reaches the intended grasp pose. This allows us to validate the terminal-to-simulator connection, task sequence, and source-to-destination logic without confusing those problems with detailed contact physics.
 
@@ -608,7 +608,7 @@ The test must still check that:
 
 **This stage demonstrates task sequencing and simulated manipulation. It does not prove a physically realistic friction-based grasp.**
 
-### Stage B — physics-based grasp
+### Stage B â€” physics-based grasp
 
 After Stage A is reliable:
 
@@ -698,7 +698,7 @@ Testing is part of the implementation, not a final presentation step.
 These are initial targets for later measurement, not current results:
 
 - At least **27 successful transfers in 30 consecutive test runs**.
-- Final tube placement error of **5 mm or less**, measured using a defined reference point and coordinate frame.
+- Final tube placement translation error of **under 5 mm**, measured from the tube centre in the world frame.
 - **Zero unintended collisions** in the accepted test runs.
 - No silent failure: every unsuccessful run must produce a failure state and a log.
 - A clean start-to-finish run can be launched from the terminal using one task command.
@@ -732,23 +732,156 @@ The prototype already connects to CoppeliaSim and completes one fixed-pose trans
 | 2. Workcell and robot integration | Validate UR5 joint paths/limits, tool frame, mounting orientation, reach, fixtures, and tube geometry. Move runtime-critical paths and parameters into validated configuration. | A saved scene passes preflight; home, source, and destination targets are reachable and verified in the simulator. |
 | 3. Motion and task reliability | Separate task sequencing from simulator calls; define explicit task states and failure recovery; test IK, trajectory continuity, safe heights, and collision checks. | Unit/integration tests pass and the robot can execute the fixed path with no unintended collision. |
 | 4. Gripper and physics grasp | Investigate RG2 asymmetry and collision observations. Retain attachment mode only as an explicit baseline; implement a dynamic tube and contact-based grasp, or document and validate a replacement gripper. | The tube stays held through lift/transfer using contact only, with no parent/reparent shortcut. |
-| 5. Measurement and repeatability | Automate reset, repeated runs, per-stage/result logging, placement measurement, and failure capture. Align runtime checks with the accepted project thresholds. | At least 27/30 successful trials, placement error under 5 mm, zero unintended collisions, and results saved for every trial. |
+| 5. Measurement and repeatability | Automate reset, repeated runs, per-stage/result logging, placement measurement, and failure capture. Align runtime checks with the accepted project thresholds. | At least 27/30 successful trials, placement translation error under 5 mm from the tube centre in the world frame, zero unintended collisions, and results saved for every trial. |
 | 6. Reproducible delivery | Update setup/run docs, configuration examples, model provenance/licensing, and a short demonstration; keep generated run data controlled. | A clean checkout can be configured and run by following the README, and the evidence matches the reported result. |
 
-### Phase 0 decisions and Phase 1 first tasks
+### Phase 0 decisions and Phase 1 status
 
-Before finalizing the workcell, record the chosen tube and rack dimensions, mass, orientation, source/destination reference points, and permitted tolerance. Until then, keep the current 100 mm × 16 mm × 10 g tube and workspace coordinates labeled as provisional.
+Phase 0 remains open. The owner selected the UR5 and OnRobot RG2 prototype models from the CoppeliaSim Edu 4.11 library, confirmed non-commercial use with redistribution rights unconfirmed, defined the placement reference as tube centre in the world frame with translation error under 5 mm, and identified the intended collision policy. Actual tube properties, real fixture geometry/clearances, orientation tolerance, and safe mounting contact remain unresolved. Keep the 100 mm × 16 mm × 10 g simulation values and workspace coordinates provisional; configured mass is not a measured physical mass. `docs/requirements.md` records these decisions and open items.
 
-The first implementation increment is Phase 1:
+Phase 1 is complete. Do not repeat its live build/run checks unless a code change requires them and the user approves the live test. The next implementation increment is to close Phase 0 inputs and then validate the configured workcell/robot integration:
 
-1. Specify whether the application builds a scene from blank or runs a prepared scene; avoid an ambiguous mixture.
-2. Make preflight report the connected endpoint, simulation state, scene identity, and missing/duplicate required objects before motion.
-3. Ensure build mode rejects every workcell object path it would create before changing the scene, not just existing robot models.
-4. Test success and failure cleanup, including an interrupted run, without silently leaving the simulation active.
+1. Confirm the tube, rack, task reference frames, and acceptance definitions below before calling any configuration final.
+2. Validate the provisional robot/workcell geometry and configuration, keeping all unresolved values explicitly labeled provisional.
+3. Only then proceed to robot-path, collision, contact-grasp, and repeatability work in order.
 
-**Implementation status:** Phase 1 gates are met. `src.pick_and_place` has explicit `--build-scene` and `--preflight` modes; the default run reloads the saved scene, validates required paths, executes the attachment-mode transfer, and stops simulation on exit. A fresh build, saved-scene preflight, and two transfer cycles passed live; both cycles measured 0.2 mm placement error. A controlled stop at `approach` originally exposed that stepping returned normally after simulation stopped. `Cell.step()` now detects the stopped state and raises; the live retest exited with that expected error and the simulator reached state 0. Offline regression tests cover the guard and `main()` cleanup, and the module test command covers all ten cases.
+**Implementation status:** Phase 1 lifecycle gates were met by the original attachment-mode prototype. The current uncommitted `src.pick_and_place` implementation now requires contact-based grasp evidence, but has not passed a live grasp or transfer. Scene build/preflight and external-stop cleanup have live evidence; the current motion gate is blocked by a UR5/Table collision at the first home step. The original attachment-mode results do not validate the current contact-grasp implementation.
 
-Do not begin camera perception or real-hardware control in this milestone. They are optional follow-on projects after fixed-pose simulation passes the gates above.
+**Package 1 complete:** Added validation for `scene_contract.yaml`, `task.yaml`, and `models.yaml`. Scene paths, model asset locations, endpoint defaults, prototype fixture/table geometry, motion timing and limits, jaw settings, and the prototype placement-check threshold load from configuration. The validator checks types, units, finite values, ranges, required keys, and path uniqueness; it enforces the world frame supported by the current controller. Preflight detects duplicate aliases for all required scene paths by traversing the object-oriented scene tree. The CLI accepts `--scene-file` so validation can use an isolated saved scene without overwriting the configured LabForge scene. The twenty-case offline module runner and config validator passed. With approval and from a confirmed empty, stopped scene, `--build-scene --scene-file results/phase1-validation.ttt` built the workcell successfully; the subsequent `--preflight` of that saved file reported endpoint `127.0.0.1:24020`, stopped state `0`, and all 18 required paths resolved. The build and preflight outputs are retained at `results/phase1_build_live.log` and `results/phase1_preflight_live_postbuild.log`. No transfer was run in these Package 1 checks. An earlier preflight attempt using an unsupported legacy enumeration call failed and is retained at `results/phase1_preflight_live_package1.log`; it was replaced with the tested object-tree traversal. Phase 1 Package 1 gate is met. Phase 0's physical inputs remain provisional and open.
+
+**Package 2 progress:** `config/robot_config.yaml` records the six joint paths in audited order, revolute types, scene-reported bounds and velocity limits, and provisional base/flange/tool-tip candidate frames. The values are explicitly marked as a scene snapshot, not manufacturer specifications; the connection and attachPoint remain candidate frames. Offline runtime validation rejects joint count/order/type, limit, velocity, position, frame, quaternion, and kinematic-shape errors. Home, source, and destination approach/grasp/place targets are checked for IK reachability before simulation starts, with the failing target named in errors. The 27-case offline module runner and config validator pass. With approval, live preflight passed at `127.0.0.1:24020`: six joints matched order, type, scene bounds and velocity; base position error was 0.000 mm; candidate tool offset was `[0, 0, 0.1445]` m; and all configured targets were reachable at 0Â° tool yaw. The simulator stayed stopped and the robot did not move. Full output is retained at `results/phase2_preflight_live.log`. An approved measured home-only retest exited successfully and reported 0.507 mm TCP position error and 0.017Â° orientation error; output is at `results/phase2_home_only_live_measured.log`. The simulator stop-on-exit cleanup ran successfully. Phase 2 is validated for the provisional prototype. Final Package 2 acceptance remains open because the robot/gripper frames and workcell targets are not owner-approved, and actual source/destination TCP errors have not been measured. Collision monitoring was not implemented or live-tested during Phase 2; no source/destination motion or pick-and-place transfer was run in that phase.
+
+**Package 3 progress:** Added an offline-testable named task state machine with explicit failure state and no progression after a failed stage. Joint-space and Cartesian trajectories now check joint limits and compute duration bounds from the scene-audited velocity and acceleration limits; sampled Cartesian paths reject IK branch jumps. Each stepping cycle queries the UR5 and RG2 against the configured table, source/destination fixtures, and tube. Any collision or query exception stops the task; observations are retained on the cell. Added `--path-check` for a supervised empty-tool home/source-approach/retreat path that does not command the gripper or move the tube. The 42-case offline module runner, configuration validation, and `git diff --check` pass. One approved live path check loaded `results/phase1-validation.ttt`, started simulation, and stopped safely on the first home step after CoppeliaSim reported `/UR5`â€“`/Table` collision handles `[15, 85]`; no source approach occurred. Complete output is retained at `results/phase3_path_check_live.log`. Do not retry until the collision pair is reviewed and a scene reset plus renewed approval are provided. The Package 3 gate remains open: Phase 0 has no owner-approved intentional contact pairs, and this observed collision cannot be suppressed without that decision. No path clearance or final collision safety is claimed. A later approved no-motion preflight loaded the updated `simulation/scenes/LabForge.ttt`: all 20 required paths resolved and configured targets were reachable; simulation remained stopped. That preflight does not check collision pairs or clear the earlier motion blocker. One approved path check on the updated scene also stopped on `/UR5`â€“`/Table` collision handles `[15, 85]` at the first home step; simulation stopped and no source approach occurred. Do not retry until the pair or scene is changed and renewed approval is provided. Phase 0 still has no owner-approved intentional contact pairs.
+
+**Collision follow-up:** With approval, loaded `simulation/scenes/LabForge.ttt` while stopped and performed read-only shape queries; no simulation start/step, object-property writes, or scene save occurred. The exact colliding pair is `/UR5/link1_visible` (handle `17`) and `/Table` (handle `85`); `checkCollision` returns true for that shape pair. Its world bounding box is Z `0.760350`–`0.789650 m`; the table bounding-box top is `0.770000 m`. Thus their vertical bounds overlap by about `9.650 mm`: the intended mounting-face contact is currently penetration, not verified flush contact. The root-level query returned handles `[15, 85]`, where `15` is `/UR5`; it obscured the leaf shape. Do not whitelist this pair. **Proposed, not applied:** raise the UR5 root/base by about `9.650 mm` so the base bottom meets the table top, while keeping the table and pads at their existing world poses by decoupling table height from robot base height. Then recheck all shape pairs, pad/table support, target reachability, and collision-free motion. The change remains unapproved and unimplemented.
+
+**Collision coverage gap:** The current monitor checks each robot model against the table, pads, and tube, but does not check non-adjacent self-collision or UR5/RG2 inter-model collision. Those checks must be implemented and tested before the stated collision policy can be considered enforced.
+
+**Package 4 offline progress:** The task no longer reparents or teleports the tube as a grasp shortcut. Configuration now identifies the provisional grasp model as physics contact and includes exact left/right visible finger contact paths. The builder and transfer setup make the tube dynamic/respondable, apply the already-configured provisional 10 g mass, and enable response on both visible finger shapes. Grasp acquisition requires bilateral finger/tube entries from CoppeliaSim dynamics contact reports, dynamic/respondable tube state, and no tube parent link to the gripper. Contact query errors, one-sided contact, and missing contact stop progression; bilateral contact is checked again on lift/transfer, and release requires finger contact to end. The RG2 embedded script remains the sole joint writer and the supervisor stops waiting for closure at first bilateral contact. The embedded script continues its configured close direction afterward; hold-force behavior has not been validated. Forty-two offline tests pass, including missing/one-sided contact, query failure, release evidence, and checks that task code cannot parent or teleport the tube. No live contact/grasp was run. Package 4 and the earlier Package 3 gate remain open: the UR5/table collision must be resolved from evidence, the new contact geometry has not been exercised in dynamics, and the provisional tube mass/geometry, contact forces, friction, and intended collision pairs are not owner-approved.
+
+**Package 5 offline progress:** Added `src/trial_results.py` for per-run JSON records with unique IDs, UTC timestamps, code/config/scene hashes, simulator identifier, stage/total durations, start/expected/final tube poses, calculated translation/orientation errors, acceptance inputs, collision evidence, and failed/aborted/unscored outcomes. Runtime task runs save records on completion and errors. The owner has defined the tube-centre/world-frame translation reference and an under-5-mm target, but runtime currently hardcodes the reference as unapproved and finalizes completed runs as `unscored`; this must be reconciled before a run can count as a scored success. The provisional 15 mm motion check remains in code. Repeatability aggregation requires 30 records, at least 27 scored successes, and zero collision trials; it does not yet prove the supplied trials are chronologically consecutive. Fifty-six offline tests and configuration validation pass. No Phase 5 live trial or batch ran. The gate remains open because Phase 3/4 live gates failed or remain unvalidated and physical tube/fixture inputs remain provisional.\n\nDo not begin camera perception or real-hardware control in this milestone. They are optional follow-on projects after fixed-pose simulation passes the gates above.
+
+### Agent execution work order
+
+Use this as the implementation brief for the next coding agent. Work only on the earliest unblocked work package; do not implement later phases as speculative scaffolding. For each package, inspect existing code and audit documents first, make a small coherent change, run its offline checks, update this plan with evidence, and stop at the stated gate. A live test that loads a scene, builds objects, starts simulation, or moves the robot requires explicit user approval for that specific test. Never repeat a failed live test without confirmation that the scene has been reset and the user approves a retry.
+
+#### Package 0 â€” Freeze inputs needed for acceptance
+
+**Inspect:** `docs/requirements.md`, `config/workspace.yaml`, `config/test_tube.yaml`, `config/robot_config.yaml`, and the robot/gripper audit documents.
+
+**Deliver:** Record a decision table in the requirements/config docs for:
+
+- Selected robot and gripper model/version and provenance/license.
+- Measured tube length, diameter, mass, cap/material, and allowable grasp region.
+- Source/destination fixture and slot geometry, including clearances.
+- World coordinate convention and exact tube pose reference point at pick/place.
+- Placement error definition (translation and, if required, orientation), threshold, and collision pairs considered intentional.
+- Reset procedure and which simulator version/API endpoint the tests use.
+
+Do not invent physical measurements or mark provisional YAML values as confirmed. If any value needed to define an acceptance test is unknown, list it as a blocker and ask the owner; other independent work can continue only if it does not depend on that value.
+
+**Checks:** `.\.venv\Scripts\python.exe -m src.validate_config`; add focused tests for required fields, units, finite values, and positive dimensions when schema validation is implemented. No live motion is part of this package.
+
+**Gate:** Requirements, configuration, and reported acceptance metrics use the same approved values and reference frames.
+
+#### Package 1 â€” Configuration and scene contract
+
+**Inspect:** `src/pick_and_place.py`, `src/validate_config.py`, `config/*.yaml`, and the saved scene contract. Search for hardcoded object paths, joint paths, poses, heights, speeds, tolerances, and dimensions before adding configuration.
+
+**Implement:** Put runtime-critical robot/workcell/task values in validated configuration, with explicit units and defaults only where the repository already defines a valid provisional value. Keep paths and configuration errors explicit. Preflight should report endpoint, simulation state, scene identity, and required object/path failures without starting motion. Keep scene-building and saved-scene run modes distinct and preserve the current rule that building refuses conflicts before mutation.
+
+**Offline tests:** Valid configuration loads; missing keys, wrong types, NaN/infinity, non-positive dimensions, and invalid ranges fail with actionable messages; expected/missing scene objects are reported; unexpected Remote API failures are surfaced; a build conflict causes no scene mutation; mode combinations are rejected.
+
+**Live checks (approval required):** `--preflight` against the configured endpoint; if scene-builder code changes, build only in a confirmed empty, stopped scene, then preflight the saved result. Do not run the transfer here.
+
+**Gate:** A clean configuration/preflight path is repeatable and has no hidden runtime constants that contradict the approved configuration.
+
+#### Package 2 â€” Robot and frame integration
+
+**Inspect:** UR5 model audit, `src/kinematics.py`, robot joint/TCP lookup in `src/pick_and_place.py`, and scene/model hierarchy.
+
+**Implement:** Validate joint count/order, path resolution, limits, base/TCP frames and orientation, and configured home/source/destination poses. Report which target fails and why. Verify reachability before enabling task motion. Do not change model assets or select replacement hardware without documenting evidence and licensing.
+
+**Offline tests:** Missing/reordered joints and invalid limits fail clearly; reachable and unreachable poses are distinguished; IK results respect limits; orientation/frame conversions are tested with known poses; a failed target does not start simulation or move joints.
+
+**Live checks (approval required):** Preflight, inspect reported frames/limits, then a guarded home-only motion and target reachability check. Stop immediately on unexpected movement, an unexpected collision, or frame mismatch.
+
+**Gate:** All approved fixed targets resolve and are reachable in the live scene with measured TCP position/orientation error recorded.
+
+#### Package 3 â€” Motion and task safety
+
+**Inspect:** Existing `Cell` sequencing, trajectory interpolation, IK branch checks, and collision APIs in the installed CoppeliaSim version. Reuse established motion/collision helpers instead of creating competing control paths.
+
+**Implement:** Separate task sequencing from simulator access enough to test state transitions; define named states and explicit failure outcomes; enforce joint/velocity/acceleration bounds, safe approach/retreat heights, IK continuity, and collision checks. Do not treat an unavailable collision query as â€œno collision.â€ Retain the external-stop guard and cleanup behavior.
+
+**Offline tests:** Valid state progression; illegal transition rejection; IK failure/branch jump; joint/path limit; collision and collision-query failure; stop during every stepping path; cleanup on exceptions and interruption. Tests must verify no later stage runs after a failure.
+
+**Live checks (approval required):** Slow, supervised obstacle-free path with the tube/gripper stationary; capture stages and collision observations. Then validate approach/retreat paths before any grasp attempt.
+
+**Gate:** The complete empty-tool trajectory follows the configured path and no unintended collision occurs in the defined collision set.
+
+#### Package 4 â€” Gripper and contact-based grasp
+
+**Inspect:** `docs/grippers/rg2_controller_design.md`, `rg2_controller_test_report.md`, `rg2_functional_test.md`, collision/symmetry reports, and the actual RG2 model/script. The separate bounded RG2 controller experiment is diagnostic evidence only, not a tube-grasp validation.
+
+**Implement:** Select RG2 or a justified replacement from evidence. Keep the embedded model script as sole writer of its actuated joints unless a tested ownership design replaces it. Make the tube dynamic/respondable with appropriate contact geometry and mass. Replace attachment/reparent grasp behavior with contact-only acquisition and release; verify grasp from simulator state/physics, not from commanded jaw position alone. Record expected versus unexpected collision pairs and stop on query errors.
+
+**Offline tests:** Gripper signal mapping and state transitions; grasp verification false positives/negatives; missing contact evidence; unexpected collision and unavailable collision query; ensure task code never reparents or teleports the tube as a grasp shortcut.
+
+**Live checks (approval required):** First calibrate jaw travel without the tube; then test one tube contact/grasp, lift, transfer, and release. Record tube pose, jaw state, contact/collision evidence, and failures. Never increase force, loosen thresholds, or suppress collisions just to get a pass.
+
+**Gate:** Tube remains held through lift and transfer by physical contact and releases into the destination without parent/reparent shortcuts or unintended collisions.
+
+#### Package 5 â€” Measurement and repeatability
+
+**Inspect:** Current placement check, `results/` conventions, accepted measurement frames/tolerances from Package 0, and ignored/generated-file policy.
+
+**Implement:** Replace the prototype's 15 mm runtime check with the owner-defined under-5-mm translation target from the tube centre in the world frame after the measurement is verified in simulation. Keep orientation acceptance blocked until its tolerance is defined. Add a deterministic reset and repeated-run harness. Save one machine-readable record per trial under `results/`, including run ID/time, code/config/scene identifiers, outcome/failure stage, stage and total duration, start/final tube pose, placement translation/orientation error, collision events, and simulator version. Preserve partial records on failures; never report missing measurements as success.
+
+**Offline tests:** Error calculations with known poses and units; reset/run isolation; result schema and unique run IDs; failed/aborted trial records; aggregate success-rate calculation, including exactly 27/30; boundaries at the accepted placement threshold; collision failures count as unsuccessful.
+
+**Live checks (approval required):** Run a single acceptance trial first. Only after it passes and reset is verified, request approval for a 30-trial batch. Do not launch unattended batches or retry individual failures to replace them. Preserve all trials and report failures as observed.
+
+**Gate:** At least 27/30 consecutive documented trials succeed, each successful placement meets the approved tolerance, and there are zero unintended collisions. All 30 outcomes and measurements are retained.
+
+#### Package 6 â€” Delivery
+
+**Implement:** Reconcile README, architecture, requirements, model provenance/license, setup instructions, CLI examples, and known limitations. Keep selected evidence in `media/`; machine-readable trial data belongs in `results/`. Do not add large raw logs, caches, temporary scenes, or unrelated artifacts to Git.
+
+**Checks:** Run all offline tests and config validation from a clean shell; follow documented preflight/run instructions; inspect `git diff --check` and `git status --short`; verify every claimed live result has a matching saved record. Ask before committing or pushing.
+
+**Gate:** Another contributor can reproduce setup and the documented simulation workflow from the repository without relying on undocumented local state.
+
+### Required test protocol
+
+Run these checks after every relevant change; use the project virtual environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m tests.test_pick_and_place
+.\.venv\Scripts\python.exe -m src.validate_config
+git diff --check
+```
+
+The custom module runner currently executes fifty-six offline tests; it is not `pytest`. Add focused tests beside the behavior being changed and register them in `run_tests()`. Do not install a test framework merely to run these tests. For live testing, state the exact scene/robot action and possible scene replacement before asking for approval. After approval, run once, retain the complete log/result under `results/`, report the last task stage, measured error when available, warnings/traceback, simulator stop state, and `git status --short`. A live failure blocks that gate; diagnose from evidence, propose the smallest fix, and wait for approval before motion retest.
+
+### Agent handoff prompt
+
+```text
+Act as the senior implementation engineer for this repository. Follow the
+"Agent execution work order" and "Required test protocol" in PLAN.md exactly.
+Begin with the earliest unblocked package only. Inspect the referenced files
+and existing worktree changes before editing; preserve all user changes and do
+not clean/reset unrelated files. Do not invent physical dimensions, weaken
+tolerances, remove checks, use tube reparenting as a grasp, or claim unrun
+tests/results. Add focused offline regression tests for each behavior changed,
+run the required commands, and update PLAN.md/README.md only with verified
+status. Any live test that loads/replaces a scene, starts simulation, or moves
+the robot requires asking the user for approval first; run it once only, and
+wait for renewed approval before any retry. Do not commit or push unless asked.
+At the end report: package/gate status, files changed, exact tests and results,
+live actions/results (or approval needed), blockers/decisions needed, and
+git status --short.
+```
 
 ## 14. Development workflow for every feature
 
@@ -756,19 +889,19 @@ Use this loop for each implementation stage:
 
 ```text
 REQUIREMENT
-    ↓
+    â†“
 DESIGN
-    ↓
+    â†“
 IMPLEMENT A SMALL FEATURE
-    ↓
+    â†“
 RUN A TEST
-    ↓
+    â†“
 INSPECT THE SIMULATION
-    ↓
+    â†“
 RECORD THE RESULT
-    ↓
+    â†“
 FIX OR ACCEPT
-    ↓
+    â†“
 UPDATE DOCUMENTATION
 ```
 
@@ -803,10 +936,10 @@ This keeps debugging local: a failed task can be traced to connection, scene map
 | Robot/gripper assets | UR5 and RG2 were audited and used by the prototype; final suitability and RG2 contact behavior remain open. |
 | Prototype scene | A fresh `--build-scene` and subsequent saved-scene preflight passed live. The builder rejects existing workcell paths before adding models. |
 | Fixed-pose transfer | The prior live run measured 0.1 mm. The updated saved-scene run completed twice with 0.2 mm placement error each; the repeat exited cleanly and left simulation stopped. Both use attachment mode and do not establish a physics grasp or 30-trial repeatability. |
-| Robot motion/IK | Implemented in the prototype; broader unit, collision, and path-safety validation remains. |
-| Gripper | RG2 signal control is used; the tube is attached to the gripper. A physics-based grasp has not been demonstrated. |
-| Configuration | Workspace and tube YAML exist, but values are provisional and several robot details remain hardcoded. |
-| Tests | The documented module command runs all ten fake-simulator and lifecycle tests. Live interruption cleanup passed after the stopped-state guard was added. An automated repeated live test and acceptance report are not yet implemented. |
+| Robot motion/IK | Joint, velocity, acceleration, and Cartesian IK continuity checks are implemented offline. Both approved live path checks stopped on the initial UR5/table collision; the fixed path gate is open. |
+| Gripper | RG2 signal control and offline bilateral contact verification are implemented. The tube is no longer reparented; no live contact grasp has been demonstrated. |
+| Configuration | Scene paths, robot snapshot values, workcell/model/task settings, and contact paths load from validated YAML. Physical values and acceptance inputs remain provisional. |
+| Tests | The documented module command runs fifty-six fake-simulator, configuration, motion, contact, and trial-record tests. Trial recording and 27/30 aggregation are offline-tested; no Phase 5 live trials have run. |
 | Application interface | Prototype is launched as a Python module; the planned doctor/status/run CLI is not implemented. |
 | Documentation | README and this roadmap distinguish the prototype from the physics-based goal; other architecture notes still need reconciliation. |
 
@@ -827,7 +960,7 @@ Treat prototype measurements as evidence for that run only. Do not report them a
 
 ---
 
-## Definition of done — first complete LabForge milestone
+## Definition of done â€” first complete LabForge milestone
 
 The first complete milestone is achieved when:
 

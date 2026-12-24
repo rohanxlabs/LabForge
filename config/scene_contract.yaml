@@ -1,0 +1,24 @@
+# Prototype scene paths audited against the current LabForge scene.
+# UR5/RG2 remain provisional assets; verify paths again after any model change.
+objects:
+  robot_root: /UR5
+  robot_script: /UR5/Script
+  robot_joint_paths:
+    - /UR5/joint
+    - /UR5/joint/link/joint
+    - /UR5/joint/link/joint/link/joint
+    - /UR5/joint/link/joint/link/joint/link/joint
+    - /UR5/joint/link/joint/link/joint/link/joint/link/joint
+    - /UR5/joint/link/joint/link/joint/link/joint/link/joint/link/joint
+  flange: /UR5/joint/link/joint/link/joint/link/joint/link/joint/link/joint/link/connection
+  gripper_root: /RG2
+  gripper_script: /RG2/Script
+  gripper_jaw: /RG2/rightJoint/rightLink/rightJoint/rightLink/openCloseJoint
+  gripper_tcp: /RG2/attachPoint
+  left_finger_contact: /RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible
+  right_finger_contact: /RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible
+  world_anchor: /WorldAnchor
+  table: /Table
+  source_fixture: /SourcePad
+  destination_fixture: /DestinationPad
+  test_tube: /TestTube

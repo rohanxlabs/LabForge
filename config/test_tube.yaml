@@ -9,5 +9,5 @@ test_tube:
 grasp:
   contact_region: straight_body
   approach_axis: z
-  initial_grasp_model: simplified_attachment
+  initial_grasp_model: physics_contact
   later_grasp_model: physics_contact

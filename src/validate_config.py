@@ -1,25 +1,17 @@
-from pathlib import Path
-import yaml
+"""Validate all project configuration files without connecting to CoppeliaSim."""
 
-ROOT = Path(__file__).resolve().parents[1]
+from .configuration import load_configuration
 
-def load_yaml(relative_path: str):
-    path = ROOT / relative_path
-    with path.open("r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
 
 def main():
-    project = load_yaml("config/project.yaml")
-    workspace = load_yaml("config/workspace.yaml")
-    tube = load_yaml("config/test_tube.yaml")
-    assert project["project"]["name"] == "LabForge"
-    assert workspace["units"] == "metres"
-    assert tube["units"] == "metres"
-    assert tube["test_tube"]["length"] > 0
-    assert tube["test_tube"]["outer_diameter"] > 0
-    print("Configuration files loaded successfully.")
-    print("Robot model:", project["development"]["robot_model"])
-    print("Reminder: workspace and tube dimensions are provisional.")
+    configuration = load_configuration()
+    project = configuration["project"]
+    development = project["development"]
+    print("Configuration files loaded and validated successfully.")
+    print("Robot model:", development["robot_model"])
+    print("Scene:", development["scene_name"], "->", development["scene_file"])
+    print("Reminder: robot, workspace, tube, and task values remain provisional.")
+
 
 if __name__ == "__main__":
     main()

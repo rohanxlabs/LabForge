@@ -1,10 +1,31 @@
+# Values transcribed from the read-only CoppeliaSim scene audit.
+# These are prototype scene values, not UR5 manufacturer acceptance limits.
 robot:
-  model_name: not_selected
-  degrees_of_freedom: null
-  joint_names: []
-  base_frame: robot_base
-  tip_frame: tool_tip
-  target_frame: ik_target
-  notes:
-    - Select an installed CoppeliaSim model before filling this file.
-    - Record joint handles/names and joint limits from the imported model.
+  model_name: UR5 prototype
+  selection_status: provisional
+  degrees_of_freedom: 6
+  joint_paths:
+    - /UR5/joint
+    - /UR5/joint/link/joint
+    - /UR5/joint/link/joint/link/joint
+    - /UR5/joint/link/joint/link/joint/link/joint
+    - /UR5/joint/link/joint/link/joint/link/joint/link/joint
+    - /UR5/joint/link/joint/link/joint/link/joint/link/joint/link/joint
+  joint_types: [revolute, revolute, revolute, revolute, revolute, revolute]
+  joint_limits_rad:
+    - [-6.283185482, 6.283185482]
+    - [-6.283185482, 6.283185482]
+    - [-6.283185482, 6.283185482]
+    - [-6.283185482, 6.283185482]
+    - [-6.283185482, 6.283185482]
+    - [-6.283185482, 6.283185482]
+  maximum_joint_velocity_rad_s: [1.570796371, 1.570796371, 1.570796371, 1.570796371, 1.570796371, 1.570796371]
+  maximum_joint_acceleration_rad_s2: [6.283185482, 6.283185482, 6.283185482, 6.283185482, 6.283185482, 6.283185482]
+  audit_comparison_tolerance: 0.00001
+  base_position_tolerance_m: 0.001
+  limits_source: results/robot_audit/ur5_inventory.json
+  limits_scope: captured_scene_values_not_manufacturer_specification
+  base_frame: /UR5
+  flange_candidate_frame: /UR5/joint/link/joint/link/joint/link/joint/link/joint/link/joint/link/connection
+  tool_tip_candidate_frame: /RG2/attachPoint
+  frame_status: candidate_frames_require_gui_and_mount_validation

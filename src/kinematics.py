@@ -7,12 +7,30 @@ import numpy as np
 
 def quat_to_matrix(q):
     """CoppeliaSim quaternion order is x, y, z, w."""
-    x, y, z, w = np.asarray(q, float) / np.linalg.norm(q)
+    q = np.asarray(q, float)
+    if q.shape != (4,) or not np.isfinite(q).all():
+        raise ValueError("Quaternion must contain four finite values in x, y, z, w order")
+    norm = np.linalg.norm(q)
+    if norm < 1e-12:
+        raise ValueError("Quaternion norm must be greater than zero")
+    x, y, z, w = q / norm
     return np.array([
         [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
         [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
     ])
+
+
+def rotation_error_degrees(current, target):
+    current = np.asarray(current, float)
+    target = np.asarray(target, float)
+    if current.shape != (3, 3) or target.shape != (3, 3):
+        raise ValueError("Rotation comparison requires two 3x3 matrices")
+    if not np.isfinite(current).all() or not np.isfinite(target).all():
+        raise ValueError("Rotation comparison matrices must be finite")
+    relative = current.T @ target
+    cosine = np.clip((np.trace(relative) - 1.0) / 2.0, -1.0, 1.0)
+    return float(np.degrees(np.arccos(cosine)))
 
 
 def _rot(axis, angle):
@@ -34,12 +52,50 @@ class Arm:
         self.q_ref = np.asarray(q_ref, float)
         self.lower = np.asarray(lower, float)
         self.upper = np.asarray(upper, float)
+        self.validate()
+
+    def validate(self):
+        count = self.q_ref.size
+        if count == 0:
+            raise ValueError("Arm must contain at least one joint")
+        if self.points.shape != (count, 3):
+            raise ValueError(f"Arm joint points must have shape ({count}, 3)")
+        if self.axes.shape != (count, 3):
+            raise ValueError(f"Arm joint axes must have shape ({count}, 3)")
+        if self.tcp_pos.shape != (3,) or self.tcp_rot.shape != (3, 3):
+            raise ValueError("Arm TCP position/rotation must have shapes (3,) and (3, 3)")
+        if self.lower.shape != (count,) or self.upper.shape != (count,):
+            raise ValueError(f"Arm joint limit arrays must have shape ({count},)")
+        if self.q_ref.shape != (count,):
+            raise ValueError(f"Arm reference joint configuration must have shape ({count},)")
+        for label, values in (("joint points", self.points), ("joint axes", self.axes),
+                              ("TCP position", self.tcp_pos), ("TCP rotation", self.tcp_rot),
+                              ("joint reference", self.q_ref), ("lower limits", self.lower),
+                              ("upper limits", self.upper)):
+            if not np.isfinite(values).all():
+                raise ValueError(f"Arm {label} contain a non-finite value")
+        axis_norms = np.linalg.norm(self.axes, axis=1)
+        if np.any(axis_norms < 1e-12):
+            raise ValueError("Arm joint axes must have non-zero length")
+        if not np.allclose(axis_norms, 1.0, rtol=0, atol=1e-5):
+            raise ValueError("Arm joint axes must be normalized")
+        if not np.allclose(self.tcp_rot.T @ self.tcp_rot, np.eye(3), rtol=0, atol=1e-5):
+            raise ValueError("Arm TCP rotation must be orthonormal")
+        if not np.isclose(np.linalg.det(self.tcp_rot), 1.0, rtol=0, atol=1e-5):
+            raise ValueError("Arm TCP rotation must have determinant +1")
+        if np.any(self.lower >= self.upper):
+            raise ValueError("Every arm lower joint limit must be below its upper limit")
+        if np.any(self.q_ref < self.lower) or np.any(self.q_ref > self.upper):
+            raise ValueError("Arm reference joint configuration is outside its limits")
 
     def chain(self, q):
         """Return TCP position, TCP rotation, joint points and joint axes at q."""
+        q = np.asarray(q, float)
+        if q.shape != self.q_ref.shape or not np.isfinite(q).all():
+            raise ValueError(f"Joint configuration must contain {self.q_ref.size} finite values")
         R, t = np.eye(3), np.zeros(3)
         points, axes = [], []
-        for p, a, dq in zip(self.points, self.axes, np.asarray(q) - self.q_ref):
+        for p, a, dq in zip(self.points, self.axes, q - self.q_ref):
             points.append(R @ p + t)
             axes.append(R @ a)
             step = _rot(a, dq)
@@ -60,8 +116,22 @@ class Arm:
             q = np.clip(q + np.clip(dq, -0.25, 0.25), self.lower, self.upper)
         return None
 
-    def solve(self, pos, rot, seed, min_z, random_seeds=40):
+    def solve(self, pos, rot, seed, min_z, random_seeds=40, max_branch_jump=0.5):
         """IK closest to `seed` whose elbow and wrist stay above min_z."""
+        pos = np.asarray(pos, float)
+        rot = np.asarray(rot, float)
+        seed = np.asarray(seed, float)
+        if pos.shape != (3,) or not np.isfinite(pos).all():
+            raise ValueError("IK target position must contain three finite values")
+        if rot.shape != (3, 3) or not np.isfinite(rot).all():
+            raise ValueError("IK target rotation must be a finite 3x3 matrix")
+        if seed.shape != self.q_ref.shape or not np.isfinite(seed).all():
+            raise ValueError(f"IK seed must contain {self.q_ref.size} finite joint values")
+        if not np.isfinite(min_z):
+            raise ValueError("IK minimum Z must be finite")
+        if (max_branch_jump is not None
+                and (not np.isfinite(max_branch_jump) or max_branch_jump <= 0)):
+            raise ValueError("IK maximum branch jump must be finite and positive")
         rng = np.random.default_rng(0)
         seeds = [np.array(seed, float)]
         seeds += list(rng.uniform(-np.pi, np.pi, (random_seeds, len(self.q_ref))))
@@ -70,10 +140,17 @@ class Arm:
             q = self._solve_from(np.asarray(pos, float), rot, np.clip(start, self.lower, self.upper))
             if q is None or self.chain(q)[2][2:, 2].min() < min_z:
                 continue
-            if index == 0 and np.abs(q - seed).max() < 0.5:
+            if index == 0 and (max_branch_jump is None
+                               or np.abs(q - seed).max() <= max_branch_jump):
                 return q  # continuous with the previous pose
             if best is None or np.linalg.norm(q - seed) < np.linalg.norm(best - seed):
                 best = q
         if best is None:
             raise RuntimeError(f"No IK solution for position {np.round(pos, 3).tolist()}")
+        if (max_branch_jump is not None
+                and np.abs(best - seed).max() > max_branch_jump):
+            raise RuntimeError(
+                f"IK branch jump exceeds {max_branch_jump:g} rad at position "
+                f"{np.round(pos, 3).tolist()}"
+            )
         return best

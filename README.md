@@ -10,7 +10,17 @@ A code-first CoppeliaSim project for a fixed-position, single test-tube pick-and
 - Existing CoppeliaSim robot models will be evaluated and reused where suitable
 
 ## Project status
-**Prototype status:** CoppeliaSim Edu 4.11 connected through ZeroMQ Remote API v2. The UR5/RG2 attachment-mode prototype completed two updated live cycles from the saved scene with 0.2 mm measured placement error each; the repeat exited cleanly and left simulation stopped. A fresh build and saved-scene preflight also passed. A controlled stop at `approach` now raises the expected task error, exits the Python process, and leaves the simulator stopped. This is not proof of a physics-based grasp or the project's 30-trial repeatability target. Robot/gripper suitability and workcell dimensions remain provisional. See [PLAN.md](PLAN.md) for the implementation roadmap and acceptance gates.
+**Prototype status:** CoppeliaSim Edu 4.11 connected through ZeroMQ Remote API v2. The two historical attachment-mode cycles from the saved scene measured 0.2 mm placement error each; these are not physics-grasp results. A fresh build and saved-scene preflight passed. A controlled stop at `approach` exits the Python process and leaves simulation stopped. Current code requires contact-based grasp evidence, but no live contact/grasp run has passed. The UR5 and OnRobot RG2 are the selected prototype models from the CoppeliaSim Edu 4.11 library; redistribution rights and physical workcell inputs remain unresolved. See [PLAN.md](PLAN.md) for gates and current blockers.
+
+**Phase 1 configuration/preflight:** The validated scene contract and prototype motion/workcell parameters load from `config/`. An isolated live build and subsequent preflight passed at `127.0.0.1:24020`; the simulator remained stopped and all 18 required paths resolved. The isolated validation scene and logs are kept under ignored `results/` output. No robot transfer was part of that check.
+
+**Phase 2 status:** The controller validates the audited six-joint map, runtime limits, candidate frames, and fixed-target reachability before simulation starts. The approved live preflight passed: base position error was 0.000 mm, the candidate tool offset was 0.1445 m along local Z, and configured targets were reachable at 0° tool yaw. The measured home-only retest passed with 0.507 mm TCP position error and 0.017° orientation error. These results cover the provisional prototype; final frames/targets and source/destination TCP errors remain unapproved or unmeasured.
+
+**Phase 3 status:** Offline task-state, joint/velocity/acceleration limit, IK continuity, stop handling, and fail-closed collision-query checks pass. Both approved live path checks stopped safely on the first home step after CoppeliaSim reported a UR5/table collision (`[15, 85]`); neither reached the source approach, and simulation stopped. The updated scene’s no-motion preflight resolved 20 required paths and reachable configured targets. Logs are `results/phase3_path_check_live.log`, `results/phase4_updated_scene_preflight.log`, and `results/phase4_updated_scene_path_check.log`. Do not retry motion until the collision pair or scene is changed and renewed approval is provided.
+
+**Phase 4 status:** The task requires bilateral physics contact to acquire a grasp, verifies contact through lift and transfer, and checks contact loss at release. It no longer reparents or teleports the tube. These checks pass offline; the tube mass and contact geometry are provisional, and no live contact or grasp has been run.
+
+**Phase 5 status:** The runtime task path is instrumented to write unique machine-readable trial records, including code/config/scene hashes, timing, pose measurements, collision evidence, and failed/aborted outcomes. A completed task is recorded as `unscored` until the owner approves the placement reference frame and tolerance. Offline aggregation enforces 30 recorded trials, at least 27 scored successes, and zero collision trials. No live Phase 5 trials have run.
 
 ## Quick start
 1. Install CoppeliaSim and open it once.
@@ -35,7 +45,7 @@ A code-first CoppeliaSim project for a fixed-position, single test-tube pick-and
    Run this after activating `.venv`; an unactivated shell may resolve a global Python that does not have the project dependencies. If needed, use `.\.venv\Scripts\python.exe -m src.smoke_test`.
 
 ## Current prototype
-The prototype uses UR5 + RG2 and builds the workcell from code. Start CoppeliaSim with the ZMQ Remote API v2 add-on enabled.
+The prototype uses UR5 + RG2 and builds the workcell from code. Start CoppeliaSim with the ZMQ Remote API v2 add-on enabled. The current live path gate stopped on a UR5/table collision; do not run a transfer or path motion until that collision has been reviewed and a live retry is approved.
 
 ```powershell
 # First time, or after changing the workcell builder: open a new empty, stopped scene.
@@ -44,16 +54,28 @@ The prototype uses UR5 + RG2 and builds the workcell from code. Start CoppeliaSi
 # Preflight the saved scene without moving the robot.
 .\.venv\Scripts\python.exe -m src.pick_and_place --preflight
 
-# Load the saved scene and execute a fresh cycle.
+# Contact-based run; currently blocked by the unresolved live UR5/table collision.
 .\.venv\Scripts\python.exe -m src.pick_and_place
+
+# Supervised Phase 2 home-only check; starts simulation and moves to home.
+.\.venv\Scripts\python.exe -m src.pick_and_place --home-only
+
+# Supervised Phase 3 empty-tool source approach and retreat; no jaw/tube commands.
+.\.venv\Scripts\python.exe -m src.pick_and_place --path-check
 ```
 
 The default run and `--preflight` load `simulation/scenes/LabForge.ttt`, replacing the scene currently open in CoppeliaSim. Save any scene you need before using them. Each run reloads the saved initial state so the tube starts at the source; use `--build-scene` only from a new empty scene.
 
+For an isolated scene build or preflight, pass the same `--scene-file results/phase1-validation.ttt` override to both commands. Relative override paths are resolved from the project root.
+
+The home-only and path-check modes reload the saved scene, validate the robot and targets, start simulation, and move the arm. The path check holds jaw commands and tube pose stationary and runs the collision monitor at each simulation step. The current path check stopped on a detected UR5/table collision, so review the collision pair before another live attempt.
+
 ## Design assumptions
-The dimensions in `config/` are provisional placeholders, not measured specifications. Replace them when the actual tube and rack dimensions are known.
+The values in `config/` are provisional placeholders, not approved workcell specifications. `scene_contract.yaml` holds the prototype's audited object paths and `task.yaml` holds prototype motion and placement-check values. Replace or validate them against the selected robot, tube, and racks before treating a workcell configuration as final.
 
 ## Prototype verification
-Two updated attachment-mode cycles completed with 0.2 mm measured placement error each. This is not proof of contact grasping, collision safety, or the 30-trial repeatability target. The current runtime placement check allows 15 mm; the project target remains under 5 mm.
+Two historical attachment-mode cycles completed with 0.2 mm measured placement error each. This is not proof of contact grasping, collision safety, or the 30-trial repeatability target. The owner-defined placement reference is the tube centre in the world frame, with translation error under 5 mm; current runtime checking still allows 15 mm and has not been validated against that acceptance definition. Orientation tolerance remains unknown.
 
 Run the offline test set (fake simulator, no physics): `python -m tests.test_pick_and_place`
+
+Trial record validation, pose-error calculations, collision-aware aggregation, and file hashing are in [src/trial_results.py](src/trial_results.py). Acceptance success requires explicit approved tolerance and reference-frame inputs; the current provisional runtime check does not supply them.
