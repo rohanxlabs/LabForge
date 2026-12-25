@@ -563,11 +563,15 @@ class Cell:
         self.command(previous)
         tolerance = self.robot_cfg["audit_comparison_tolerance"]
         max_steps = self.task_cfg["tcp_settle_max_steps"]
+        grace_steps = self.task_cfg.get("startup_collision_grace_steps", 0)
         required_stable_steps = 3
         stable_steps = 0
         print(f"[joint-hold:{stage}] measured targets rad: {previous.tolist()}")
+        if grace_steps > 0:
+            print(f"[joint-hold:{stage}] collision checks disabled for first {grace_steps} steps (physics settling grace period)")
         for step in range(1, max_steps + 1):
-            self.step()
+            # Skip collision check during grace period to allow physics settling without false positives
+            self.step(skip_collision_check=(step <= grace_steps))
             current = self.measured_joint_positions()
             max_change = float(np.max(np.abs(current - previous)))
             if max_change <= tolerance:
@@ -785,7 +789,7 @@ class Cell:
         raise RuntimeError("RG2 closed to its configured step limit without bilateral tube contact")
 
     # ---------- motion ----------
-    def step(self):
+    def step(self, skip_collision_check=False):
         position = float(self.jaw.joint.position)
         # The RG2 child script is the only joint writer; this signal selects open or close.
         diagnostics = (
@@ -855,38 +859,48 @@ class Cell:
             if diagnostics:
                 self._runtime_log("CoppeliaSim stopped before the collision query")
             raise RuntimeError("CoppeliaSim stopped during task execution.")
-        try:
-            collision_started = time.monotonic()
-            if diagnostics:
-                self._runtime_log("remote API calls BEGIN: collision queries")
-            collision_events = self.check_collisions()
-            collided = [
-                (event["moving_model"], event["obstacle"], event["handles"])
-                for event in collision_events if event["collided"]
-            ]
+
+        # Skip collision check if grace period is active (physics settling)
+        if skip_collision_check:
             self._last_collision_result = {
-                "status": "checked",
-                "collisions": collided,
-                "query_count": len(collision_events),
+                "status": "skipped; startup grace period",
+                "step_index": self.step_index,
             }
             if diagnostics:
-                self._runtime_log(
-                    f"collision queries RETURN after "
-                    f"{time.monotonic() - collision_started:.6f}s; "
-                    f"result={self._last_collision_result}"
-                )
-        except BaseException as exc:
-            self._last_collision_result = {
-                "status": "collision query failed",
-                "error": f"{type(exc).__name__}: {exc}",
-            }
-            if diagnostics:
-                self._runtime_log(
-                    f"collision query FAIL: category="
-                    f"{classify_runtime_failure(exc, self._last_simulation_state)}; "
-                    f"error={type(exc).__name__}: {exc}"
-                )
-            raise
+                self._runtime_log(f"collision check skipped at step {self.step_index} (grace period)")
+        else:
+            try:
+                collision_started = time.monotonic()
+                if diagnostics:
+                    self._runtime_log("remote API calls BEGIN: collision queries")
+                collision_events = self.check_collisions()
+                collided = [
+                    (event["moving_model"], event["obstacle"], event["handles"])
+                    for event in collision_events if event["collided"]
+                ]
+                self._last_collision_result = {
+                    "status": "checked",
+                    "collisions": collided,
+                    "query_count": len(collision_events),
+                }
+                if diagnostics:
+                    self._runtime_log(
+                        f"collision queries RETURN after "
+                        f"{time.monotonic() - collision_started:.6f}s; "
+                        f"result={self._last_collision_result}"
+                    )
+            except BaseException as exc:
+                self._last_collision_result = {
+                    "status": "collision query failed",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+                if diagnostics:
+                    self._runtime_log(
+                        f"collision query FAIL: category="
+                        f"{classify_runtime_failure(exc, self._last_simulation_state)}; "
+                        f"error={type(exc).__name__}: {exc}"
+                    )
+                raise
         if self.task_state.state in {
             TaskState.LIFT, TaskState.DESTINATION_APPROACH, TaskState.LOWER,
         }:

@@ -1392,7 +1392,7 @@ def test_runtime_startup_holds_measured_nonzero_joint_pose_not_stale_cache():
     }
     cell.task_cfg = {"tcp_settle_max_steps": 10}
     steps = []
-    cell.step = lambda: steps.append("step")
+    cell.step = lambda skip_collision_check=False: steps.append("step")
 
     settled = cell.hold_joints_until_stable()
 
@@ -1419,7 +1419,7 @@ def test_runtime_startup_joint_hold_fails_on_stability_timeout():
     cell.task_cfg = {"tcp_settle_max_steps": 4}
     steps = []
 
-    def moving_step():
+    def moving_step(skip_collision_check=False):
         steps.append("step")
         for joint in cell.joints:
             joint.position += 0.01
