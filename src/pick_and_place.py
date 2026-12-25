@@ -205,9 +205,21 @@ def parse_args(argv: Sequence[str] | None = None):
         type=Path,
         help="override the configured scene path; relative paths are resolved from the project root",
     )
+    parser.add_argument(
+        "--measure-startup-clearance",
+        action="store_true",
+        help="measure link3/table clearance during startup steps without motion commands",
+    )
+    parser.add_argument(
+        "--compare-scene",
+        type=Path,
+        help="optional second scene to compare clearance behavior (use with --measure-startup-clearance)",
+    )
     args = parser.parse_args(argv)
     if args.inject_failure and args.trials is None:
         parser.error("--inject-failure requires --trials")
+    if args.compare_scene and not args.measure_startup_clearance:
+        parser.error("--compare-scene requires --measure-startup-clearance")
     return args
 
 
@@ -705,6 +717,111 @@ class Cell:
             self._log_audit_joint_comparison("probe return", returned_joints, audited_q)
         self.build_arm()
         self.validate_targets()
+
+    def measure_startup_clearance(self):
+        """
+        Stage 0.3 diagnostic: measure link3/table clearance during startup steps.
+        
+        This diagnostic measures the minimum Z clearance between link3_visible and Table
+        bounding boxes at each step of hold_joints_until_stable() to determine if/when
+        clearance becomes negative (collision condition).
+        
+        NO modifications to production code paths, configuration, or scene files.
+        """
+        print("[clearance-diagnostic] Starting link3/table clearance measurement")
+        print("[clearance-diagnostic] Target objects: /UR5/joint/link/joint/link/link3_visible and /Table")
+        
+        # Locate target objects
+        try:
+            link3_obj = self.client.getObject("/UR5/joint/link/joint/link/link3_visible")
+            table_obj = self.client.getObject("/Table")
+            link3_handle = link3_obj.handle
+            table_handle = table_obj.handle
+            print(f"[clearance-diagnostic] link3_visible handle: {link3_handle}")
+            print(f"[clearance-diagnostic] Table handle: {table_handle}")
+        except Exception as exc:
+            print(f"[clearance-diagnostic] FAILED to locate objects: {type(exc).__name__}: {exc}")
+            raise RuntimeError(f"Cannot locate required objects for clearance measurement: {exc}")
+        
+        # Measure initial clearance before any simulation steps
+        def get_clearance():
+            """Calculate clearance = link3_min_z - table_max_z"""
+            try:
+                link3_bb = floats(link3_obj.getBoundingBox())
+                table_bb = floats(table_obj.getBoundingBox())
+                # Bounding box format: [x_min, x_max, y_min, y_max, z_min, z_max]
+                link3_min_z = link3_bb[4]
+                table_max_z = table_bb[5]
+                clearance = link3_min_z - table_max_z
+                return clearance, link3_min_z, table_max_z
+            except Exception as exc:
+                print(f"[clearance-diagnostic] ERROR reading bounding boxes: {type(exc).__name__}: {exc}")
+                return None, None, None
+        
+        # Initial measurement before any steps
+        clearance_initial, link3_z_initial, table_z_initial = get_clearance()
+        if clearance_initial is not None:
+            print(f"[clearance-diagnostic] Initial state (before steps):")
+            print(f"[clearance-diagnostic]   link3_min_z: {link3_z_initial * 1000:.6f} mm")
+            print(f"[clearance-diagnostic]   table_max_z: {table_z_initial * 1000:.6f} mm")
+            print(f"[clearance-diagnostic]   clearance: {clearance_initial * 1000:.6f} mm")
+        else:
+            print(f"[clearance-diagnostic] Initial measurement FAILED")
+        
+        # Now step through hold_joints_until_stable with per-step measurements
+        print("[clearance-diagnostic] Beginning stepped hold_joints_until_stable...")
+        
+        previous = None
+        max_steps = 300
+        settle_tolerance = self.robot_cfg["joint_settle_tolerance"]
+        
+        for step_num in range(1, max_steps + 1):
+            # Execute one simulation step
+            self.client.step()
+            self.step_index += 1
+            self._last_simulation_state = "simulating"
+            
+            # Measure current joint positions
+            current = self.measured_joint_positions()
+            
+            # Measure clearance after this step
+            clearance, link3_z, table_z = get_clearance()
+            
+            # Check collision state
+            collision_count = self.collision_monitor.check_all_pairs()
+            
+            # Log step measurement
+            print(f"[clearance-diagnostic] Step {step_num}:")
+            if clearance is not None:
+                print(f"[clearance-diagnostic]   link3_min_z: {link3_z * 1000:.6f} mm")
+                print(f"[clearance-diagnostic]   table_max_z: {table_z * 1000:.6f} mm")
+                print(f"[clearance-diagnostic]   clearance: {clearance * 1000:.6f} mm")
+            else:
+                print(f"[clearance-diagnostic]   clearance: MEASUREMENT_FAILED")
+            print(f"[clearance-diagnostic]   collision_count: {collision_count}")
+            
+            if clearance is not None and clearance < 0:
+                print(f"[clearance-diagnostic] NEGATIVE CLEARANCE detected at step {step_num}")
+            
+            if collision_count > 0:
+                print(f"[clearance-diagnostic] COLLISION detected at step {step_num}")
+                # Let the collision monitor raise the actual error
+                break
+            
+            # Check joint stability
+            if previous is not None:
+                delta = np.asarray(current, float) - np.asarray(previous, float)
+                max_change = float(np.max(np.abs(delta)))
+                if max_change <= settle_tolerance:
+                    print(f"[clearance-diagnostic] Joints stabilized at step {step_num}")
+                    print(f"[clearance-diagnostic] Final clearance: {clearance * 1000:.6f} mm")
+                    return current
+            
+            previous = current
+        
+        raise RuntimeError(
+            f"[clearance-diagnostic] Robot joints did not stabilize within {max_steps} steps"
+        )
 
     def initialize_runtime_motion(self):
         stages = (
@@ -1795,6 +1912,70 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             start_simulation(sim)
             cell.initialize_runtime_motion()
             cell.run_path_check()
+            return 0
+
+        if args.measure_startup_clearance:
+            print("[clearance-diagnostic] Stage 0.3: Startup clearance measurement")
+            print(f"[clearance-diagnostic] Scene: {scene_path}")
+            if args.compare_scene:
+                print(f"[clearance-diagnostic] Comparison mode: will measure {args.compare_scene} next")
+            cell.disable_script(configuration["scene"]["objects"]["robot_script"])
+            sim.self.setStepping(True)
+            start_attempted = True
+            start_simulation(sim)
+            print("[clearance-diagnostic] Simulation started")
+            
+            # Bind collision monitor before measurement
+            cell.bind_collision_monitor()
+            
+            try:
+                cell.measure_startup_clearance()
+                print("[clearance-diagnostic] Measurement completed successfully")
+            except Exception as exc:
+                print(f"[clearance-diagnostic] Measurement FAILED: {type(exc).__name__}: {exc}")
+                import traceback
+                traceback.print_exc()
+                if args.compare_scene:
+                    print("[clearance-diagnostic] Stopping after first scene failure")
+                return 1
+            
+            # If comparison mode, reload the second scene and measure again
+            if args.compare_scene:
+                print(f"[clearance-diagnostic] Loading comparison scene: {args.compare_scene}")
+                stop_simulation(sim)
+                compare_path = Path(args.compare_scene)
+                if not compare_path.is_absolute():
+                    compare_path = ROOT / compare_path
+                compare_path = compare_path.resolve()
+                if not compare_path.is_file():
+                    print(f"[clearance-diagnostic] ERROR: Comparison scene not found: {compare_path}")
+                    return 1
+                
+                print(f"[clearance-diagnostic] loadScene BEGIN: {compare_path}")
+                sim.app.loadScene(str(compare_path))
+                print(f"[clearance-diagnostic] loadScene RETURN: {compare_path}")
+                
+                # Rebind to the new scene
+                cell2 = Cell(sim, configuration)
+                cell2.verbose_motion = args.verbose_motion
+                cell2.bind()
+                cell2.disable_script(configuration["scene"]["objects"]["robot_script"])
+                sim.self.setStepping(True)
+                start_simulation(sim)
+                print("[clearance-diagnostic] Simulation started for comparison scene")
+                
+                cell2.bind_collision_monitor()
+                
+                try:
+                    cell2.measure_startup_clearance()
+                    print("[clearance-diagnostic] Comparison measurement completed successfully")
+                except Exception as exc:
+                    print(f"[clearance-diagnostic] Comparison measurement FAILED: {type(exc).__name__}: {exc}")
+                    import traceback
+                    traceback.print_exc()
+                    return 1
+            
+            print("[clearance-diagnostic] Stage 0.3 diagnostic complete")
             return 0
 
         cell.disable_script(configuration["scene"]["objects"]["robot_script"])
