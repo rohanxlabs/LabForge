@@ -25,7 +25,7 @@ Package 3 (Motion and task safety) — blocked on startup collision
 
 Branch: `wp/05-rebuild-scene-collision-free`
 
-Investigation documented; config/workspace.yaml already has correct base position Z=0.785. Scene rebuild will use `--build-scene` to generate a collision-free initial configuration.
+Investigation documented persistent startup collision caused by insufficient clearance between UR5 base/link3 and table during physics settling. The 0.35mm measured clearance is less than CoppeliaSim's 2mm collision margins. Raised UR5 base from Z=0.785m to Z=0.800m (+15mm) to provide adequate margin for collision detection and physics transients while maintaining joint-zeroed configuration. Scene rebuild will use `--build-scene` to generate a collision-free initial configuration.
 
 ## Blocked on human
 
