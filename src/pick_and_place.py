@@ -406,9 +406,12 @@ class Cell:
             "size": self.geometry_cfg["world_anchor_size"],
         })
 
+        # Use fixed world position from workspace.yaml instead of base-relative offset
+        # to decouple table from robot base height changes
+        table_pos = self.workspace["table"]["position"]
         self.disc(self.object_name(self.objects["table"]), self.geometry_cfg["table_radius"],
                   self.geometry_cfg["table_height"],
-                  [base[0], base[1], self.table_z + self.geometry_cfg["table_z_offset_from_robot_base"]])
+                  table_pos)
         racks = self.workspace["racks"]
         self.source = np.array(racks["source"]["position"], float)
         self.dest = np.array(racks["destination"]["position"], float)

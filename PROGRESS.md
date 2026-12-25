@@ -25,7 +25,11 @@ Package 3 (Motion and task safety) — blocked on startup collision
 
 Branch: `wp/05-rebuild-scene-collision-free`
 
-Investigation documented persistent startup collision caused by insufficient clearance between UR5 base/link3 and table during physics settling. The 0.35mm measured clearance is less than CoppeliaSim's 2mm collision margins. Raised UR5 base from Z=0.785m to Z=0.800m (+15mm) to provide adequate margin for collision detection and physics transients while maintaining joint-zeroed configuration. Scene rebuild will use `--build-scene` to generate a collision-free initial configuration.
+Investigation documented persistent startup collision caused by insufficient clearance between UR5 base/link3 and table during physics settling. Root cause identified: table position was calculated as base-relative (base_z + offset), so raising the base also raised the table, maintaining inadequate clearance.
+
+**Fix implemented:** Modified `Cell.build()` to use fixed world position from `config/workspace.yaml` instead of base-relative offset. Table now fixed at Z=0.75m, robot base at Z=0.800m, providing 40mm vertical separation (table top at 0.760m vs base at 0.800m). With link3 at ~Z=0.77m at zero joints, this provides ~10mm clearance from table top.
+
+Offline tests pass. Scene rebuild with live collision/path check requires human approval.
 
 ## Blocked on human
 
