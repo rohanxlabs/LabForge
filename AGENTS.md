@@ -35,7 +35,7 @@ Mirror of `docs/requirements.md`:
 | Reset procedure | Reload the saved LabForge scene before a run | Prototype behavior. Verify reset state and preserve the documented scene-replacement warning before acceptance trials. |
 | Cycle time | Not specified | Open; task owner to set only if cycle time is an acceptance criterion. |
 
-Phase 0 remains open. Package 1 is complete. Package 2 is validated only for the provisional prototype; final acceptance remains open. Package 3 remains open after the latest path check stopped at the initial home target with 532.0 mm TCP error. Package 4 has no live grasp evidence. Package 5 has no live trials.
+Phase 0 remains open. Package 1 is complete. Package 2 is validated only for the provisional prototype; final acceptance remains open. Package 3 remains open: the latest path check stops during startup with link3_visible/Table collision before motion executes; investigation shows the manually-edited saved scene has inconsistent joint configuration. Package 4 has no live grasp evidence. Package 5 has no live trials.
 
 ## Known gaps
 
