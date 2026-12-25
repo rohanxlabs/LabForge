@@ -19,10 +19,14 @@ Package 3 (Motion and task safety) — blocked on startup collision
 
 **Whitelist check:** The collision at handles [23, 85] is NOT whitelisted. The `ur5_base_table_mount` whitelist permits only link1_visible (base mounting contact), not link3_visible, which should never touch the table.
 
+## Current WP
+
+**WP5 — Rebuild scene with corrected base height and collision-free initial configuration** (In Progress)
+
+Branch: `wp/05-rebuild-scene-collision-free`
+
+Investigation documented; config/workspace.yaml already has correct base position Z=0.785. Scene rebuild will use `--build-scene` to generate a collision-free initial configuration.
+
 ## Blocked on human
 
-- Approve rebuilding the scene from scratch using `--build-scene` with the corrected base position (Z=0.785 already in config/workspace.yaml), which will ensure joints, links, and collision geometry are initialized in a consistent, collision-free configuration.
-
-## Next WP
-
-WP5 — Rebuild scene with corrected base height and collision-free initial configuration
+- Approve scene rebuild execution (live rebuild step after offline validation)
