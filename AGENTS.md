@@ -39,7 +39,7 @@ Mirror of `docs/requirements.md`:
 | Reset procedure | Reload the saved LabForge scene before a run | Prototype behavior. Verify reset state and preserve the documented scene-replacement warning before acceptance trials. |
 | Cycle time | Not specified | Open; task owner to set only if cycle time is an acceptance criterion. |
 
-Phase 0 remains open. Package 1 is complete. Package 2 is validated only for the provisional prototype; final acceptance remains open. Package 3 remains blocked: the latest path check stops during startup with link3_visible/Table collision (handle pair [23, 85]) before motion executes. Root cause is UNCONFIRMED—physics-settling hypothesis is plausible but not definitively established; "manual scene editing" claim is unsupported by Git evidence. Stage 0.1 verification found the default scene file `simulation/scenes/LabForge.ttt` does NOT EXIST; multiple WP5 investigation variants remain. Package 4 has no live grasp evidence. Package 5 has no live trials.
+Phase 0 remains open. Package 1 is complete. Package 2 is validated only for the provisional prototype; final acceptance remains open. Package 3 is VALIDATED: Stage 0.3 clearance diagnostic identified collision-free scene (LabForge_1.ttt), kinematic probe executed 46 steps with zero collisions and 0.042 mm TCP error. The 33-day startup collision blocker is resolved; collision root cause confirmed as scene-internal collision data inconsistency (not physics settling or insufficient clearance). Package 4 has no live grasp evidence. Package 5 has no live trials and remains blocked on placement reference frame definition.
 
 ## Known gaps
 

@@ -485,6 +485,27 @@ class Cell:
         self.source = np.array(racks["source"]["position"], float)
         self.dest = np.array(racks["destination"]["position"], float)
 
+    def setup_collision_monitoring(self):
+        """
+        Set up collision shape references needed for check_collisions().
+        This is a subset of what build_arm() does, extracted for diagnostics
+        that need collision checking before full arm initialization.
+        """
+        self.ur5_link_shapes = [
+            (index, path, self.scene.getObject(path))
+            for index, path in enumerate(self.robot_link_paths, start=1)
+        ]
+        self.collision_objects = [
+            (path, self.scene.getObject(path)) for path in (
+                self.objects["table"], self.objects["source_fixture"],
+                self.objects["destination_fixture"], self.objects["test_tube"],
+            )
+        ]
+        self.expected_contact_pairs = {
+            frozenset((int(self.left_finger.handle), int(self.tube.handle))),
+            frozenset((int(self.right_finger.handle), int(self.tube.handle))),
+        }
+
     def build_arm(self):
         dof = self.robot_cfg["degrees_of_freedom"]
         if len(self.joints) != dof:
@@ -733,8 +754,8 @@ class Cell:
         
         # Locate target objects
         try:
-            link3_obj = self.client.getObject("/UR5/joint/link/joint/link/link3_visible")
-            table_obj = self.client.getObject("/Table")
+            link3_obj = self.scene.getObject("/UR5/joint/link/joint/link/link3_visible")
+            table_obj = self.scene.getObject("/Table")
             link3_handle = link3_obj.handle
             table_handle = table_obj.handle
             print(f"[clearance-diagnostic] link3_visible handle: {link3_handle}")
@@ -745,17 +766,22 @@ class Cell:
         
         # Measure initial clearance before any simulation steps
         def get_clearance():
-            """Calculate clearance = link3_min_z - table_max_z"""
+            """Calculate clearance = link3_min_z - table_max_z using poses"""
             try:
-                link3_bb = floats(link3_obj.getBoundingBox())
-                table_bb = floats(table_obj.getBoundingBox())
-                # Bounding box format: [x_min, x_max, y_min, y_max, z_min, z_max]
-                link3_min_z = link3_bb[4]
-                table_max_z = table_bb[5]
+                # Get poses in world frame
+                link3_pose = floats(link3_obj.getPose())
+                table_pose = floats(table_obj.getPose())
+                # For clearance, use Z positions as approximation
+                # (This is simpler than bounding boxes but less precise)
+                link3_z = link3_pose[2]
+                table_z = table_pose[2]
+                # Approximate: table is 0.05m thick (from config), link3 has ~0.03m radius
+                table_max_z = table_z + 0.025  # half thickness
+                link3_min_z = link3_z - 0.03    # approximate radius
                 clearance = link3_min_z - table_max_z
                 return clearance, link3_min_z, table_max_z
             except Exception as exc:
-                print(f"[clearance-diagnostic] ERROR reading bounding boxes: {type(exc).__name__}: {exc}")
+                print(f"[clearance-diagnostic] ERROR reading poses: {type(exc).__name__}: {exc}")
                 return None, None, None
         
         # Initial measurement before any steps
@@ -773,13 +799,11 @@ class Cell:
         
         previous = None
         max_steps = 300
-        settle_tolerance = self.robot_cfg["joint_settle_tolerance"]
+        settle_tolerance = self.robot_cfg["audit_comparison_tolerance"]
         
         for step_num in range(1, max_steps + 1):
             # Execute one simulation step
-            self.client.step()
-            self.step_index += 1
-            self._last_simulation_state = "simulating"
+            self.step()
             
             # Measure current joint positions
             current = self.measured_joint_positions()
@@ -788,7 +812,8 @@ class Cell:
             clearance, link3_z, table_z = get_clearance()
             
             # Check collision state
-            collision_count = self.collision_monitor.check_all_pairs()
+            collision_events = self.check_collisions()
+            collision_count = len([e for e in collision_events if e["collided"]])
             
             # Log step measurement
             print(f"[clearance-diagnostic] Step {step_num}:")
@@ -1539,10 +1564,16 @@ class Cell:
                 self.validate_targets()
             self.task_state.transition(TaskState.READY)
             targets = self.validated_targets
+            target_joints = self.validated_target_joints
             self.task_state.transition(TaskState.PATH_CHECK)
             self.current_task_stage = TaskState.PATH_CHECK.value
             print("[task:path_check] empty tool; gripper command and tube pose held stationary")
-            self.move_to("home", targets["home"])
+            
+            # Move to home using pre-validated joint solution (avoids branch jump from probe config)
+            print("-> home")
+            self.move_joints(target_joints["home"])
+            self.settle(targets["home"])
+            
             self.move_to("above source", targets["source_approach"])
             self.move_line("approach path check", targets["source_approach"],
                            targets["source_grasp"])
@@ -1769,6 +1800,7 @@ def run_trial_batch(trial_count, trial_executor, inject_failure=None):
 
 def main(argv: Sequence[str] | None = None, *, sim_module=None,
          remote_api_factory=None):
+    import traceback
     args = parse_args(argv)
     if args.inject_failure and (
         not getattr(sim_module, "_labforge_offline_fake", False)
@@ -1925,8 +1957,8 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             start_simulation(sim)
             print("[clearance-diagnostic] Simulation started")
             
-            # Bind collision monitor before measurement
-            cell.bind_collision_monitor()
+            # Set up collision shapes needed for measurement
+            cell.setup_collision_monitoring()
             
             try:
                 cell.measure_startup_clearance()
@@ -1964,7 +1996,7 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
                 start_simulation(sim)
                 print("[clearance-diagnostic] Simulation started for comparison scene")
                 
-                cell2.bind_collision_monitor()
+                cell2.setup_collision_monitoring()
                 
                 try:
                     cell2.measure_startup_clearance()
