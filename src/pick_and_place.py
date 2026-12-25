@@ -377,8 +377,14 @@ class Cell:
         ur5.setPose([*base, *floats(ur5.getPose())[3:]])
         self.disable_script(self.objects["robot_script"])  # avoid conflicting demo control
 
+        # Set all UR5 joints to zero configuration
+        # The UR5.ttm library model has non-zero saved joint angles that cause
+        # link3_visible to collide with the table at startup. Explicit zeroing
+        # ensures the robot starts in a collision-free home configuration.
         self.joint_paths = list(self.objects["robot_joint_paths"])
         self.joints = [self.scene.getObject(p) for p in self.joint_paths]
+        for joint in self.joints:
+            joint.joint.position = 0.0
         rg2, _ = self.scene.loadModel(str(gripper_file))
         self.gripper = rg2
         self.jaw = self.scene.getObject(self.objects["gripper_jaw"])
