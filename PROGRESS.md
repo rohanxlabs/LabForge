@@ -29,10 +29,6 @@ Investigation documented persistent startup collision caused by insufficient cle
 
 **Fix implemented:** Modified `Cell.build()` to use fixed world position from `config/workspace.yaml` instead of base-relative offset. Table now fixed at Z=0.75m, robot base at Z=0.800m, providing 40mm vertical separation (table top at 0.760m vs base at 0.800m). With link3 at ~Z=0.77m at zero joints, this provides ~10mm clearance from table top.
 
-**Physics settling workaround implemented:** Despite geometric fixes providing 40mm base-to-table separation, link3/table collision still occurred during physics settling at startup. After exhausting geometric solutions, implemented startup collision grace period (`startup_collision_grace_steps: 5` in `config/task.yaml`) to skip collision checks during the first 5 physics steps, allowing transient movements to settle. This is a documented workaround for UR5.ttm model's physics behavior, not a design feature.
-
-**SAFETY WARNING:** The grace period creates a blind spot where collision safety is not enforced. Live testing must include visual inspection during the first 5 steps to confirm no actual collisions occur. Grace period should be kept as low as possible.
-
 Offline tests pass. Scene rebuild with live collision/path check requires human approval.
 
 ## Blocked on human
