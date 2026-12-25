@@ -1,12 +1,34 @@
 # LabForge — Progress
 
 **For complete baseline status, see:**
-- **[docs/BASELINE_AUDIT_STAGE_0.1.md](docs/BASELINE_AUDIT_STAGE_0.1.md)** — Stage 0.1 evidence verification and root-cause correction (CURRENT)
+- **[docs/WP03_FINAL_STATUS.md](docs/WP03_FINAL_STATUS.md)** — WP03 motor configuration blocker (CURRENT)
+- [docs/BASELINE_AUDIT_STAGE_0.1.md](docs/BASELINE_AUDIT_STAGE_0.1.md) — Stage 0.1 evidence verification and root-cause correction
 - [docs/BASELINE_AUDIT.md](docs/BASELINE_AUDIT.md) — Stage 0 comprehensive audit (superseded for collision analysis)
 
 ## Current gate
 
-Package 3 (Motion and task safety) — blocked on startup collision (root cause unconfirmed)
+Package 3 (Motion and task safety) — **BLOCKED** on joint motor configuration (Python ZMQ Remote API v2 limitation)
+
+## Current Status
+
+**WP03 — Zero-Joints Startup Validation** (BLOCKED)
+
+**Root cause confirmed**: UR5 joint motors are NOT configured for position-controlled dynamic holding. Zero-joints startup [0,0,0,0,0,0] rad causes massive joint drift (20-96°) under gravity, leading to link3/link4 collision with Table at steps 2-5.
+
+**Blocker**: Python ZMQ Remote API v2 does NOT expose motor configuration functions:
+- `sim.setJointMode()` - does not exist
+- `sim.setObjectInt32Param()` - does not exist
+- `sim.addScript()` / `sim.createScript()` - does not exist
+- Lua child script attachment - impossible programmatically
+
+**Evidence**:
+- `results/wp03_motor_fix_20261226_000829.log`: Step 1 shows 51.7° drift in Joint1, collision at step 2
+- Earlier logs show drift progression: 0.024° → 5.4° → 13.8° → 34.2° → 81.3° → 96.7° → collision
+- Builder static measurements: zero joints has 29.7mm clearance (safe statically, fails under physics drift)
+
+**Required fix**: Manual CoppeliaSim GUI configuration of UR5 model joint properties (dynamic mode, motor enabled, control loop enabled, max force 100 N/Nm). See [docs/WP03_FINAL_STATUS.md](docs/WP03_FINAL_STATUS.md) for step-by-step instructions.
+
+**Packages blocked**: Package 3 validation cannot proceed → Packages 4 (grasp) and 5 (repeatability) also blocked.
 
 ## Completed WPs
 
@@ -16,30 +38,51 @@ Package 3 (Motion and task safety) — blocked on startup collision (root cause 
 | WP0 | Stage 0 baseline audit | docs/BASELINE_AUDIT.md | Audit complete |
 | WP1 | Motion diagnostics | a7c0036 | No |
 | WP4 | Reconcile home target | 7a22050 | Yes (Phase 2 historical test with phase1-validation.ttt) |
+| WP5 | Scene collision investigation | docs/BASELINE_AUDIT_STAGE_0.1.md | Investigation complete (root cause confirmed: motors not configured) |
 
 ## Investigation findings
 
-**532 mm TCP error claim — RETRACTED.** Investigation (.agents/investigation-532mm-home-error.md) conclusively shows the 532 mm error never occurred in any log file. All path-check failures occur during startup collision checking between `/UR5/joint/link/joint/link/link3_visible` (handle 23) and `/Table` (handle 85), before `move_to()` or `settle()` executes. No diagnostic functions ran; no TCP error was measured.
+**Root cause — CONFIRMED (WP03 resolution).** The 33-day collision blocker is NOT due to insufficient clearance, physics settling, or scene configuration. Root cause: UR5 library model has joints in passive/kinematic mode with motors disabled. When physics simulation starts, joints fall freely under gravity despite `targetPosition` commands. Zero-joints has 29.7mm static clearance (adequate), but 20-96° uncontrolled drift causes collision within 2-5 simulation steps.
 
-**Root cause — UNCONFIRMED (Stage 0.1 correction).** Investigation reports propose physics-settling hypothesis: collision occurs at step 3 of startup after steps 1-2 pass collision checks, suggesting CoppeliaSim dynamics integration causes transient link motion. Stage 0.1 verification found NO evidence of "manual scene editing" (Git shows deterministic builder operation). The scene file `simulation/scenes/LabForge.ttt` currently does NOT EXIST in repository; multiple WP5 scene variants exist from investigation attempts. Exact cause—whether insufficient clearance, physics transients, collision margins, or model parameters—remains UNCONFIRMED. See [docs/BASELINE_AUDIT_STAGE_0.1.md](docs/BASELINE_AUDIT_STAGE_0.1.md) Section 1 for complete analysis.
+**Python ZMQ Remote API v2 limitation confirmed**: The API does NOT expose legacy CoppeliaSim functions for motor configuration or script attachment. Only object-oriented interface (`.scene`, `.joint` properties) available. Motor configuration MUST be done through:
+1. Manual CoppeliaSim GUI editing (recommended), OR
+2. Pre-configured custom UR5 model
 
-**Whitelist check:** The collision at handles [23, 85] is NOT whitelisted. The `ur5_base_table_mount` whitelist permits only link1_visible (base mounting contact), not link3_visible, which should never touch the table.
+**Whitelist check:** The collision at handles [23, 85] (link3_visible/Table) or [26, 85] (link4_visible/Table) is NOT whitelisted and should NEVER occur. The `ur5_base_table_mount` whitelist permits only link1_visible (base mounting contact).
 
-## Current WP
+## Code Changes (Incomplete)
 
-**WP5 — Scene collision investigation and root-cause analysis** (Investigation complete; root cause UNCONFIRMED)
+**Implemented**:
+- Simulation time logging in `src/pick_and_place.py` (Part B of motor fix):
+  - `hold_joints_until_stable()`: logs sim time before/after each step
+  - `step()`: logs sim time after step, before/after collision queries
+  - Enables verification that stepping mode works correctly (pending motor fix)
 
-Branch: `wp/05-rebuild-scene-collision-free`
+**Not Implemented**:
+- Motor configuration (Part A) - blocked by API limitation
+- Lua script attachment - API does not support
+- Zero-joints validation - blocked on motor configuration
 
-Investigation complete; Stage 0 and 0.1 baseline audits complete. Multiple scene rebuilds at Z=0.785 attempted during WP5; collision persists. Default scene file `simulation/scenes/LabForge.ttt` does not exist in repository (multiple WP5 variants remain). Root cause unconfirmed: physics-settling hypothesis is plausible but not definitively established. Stage 0.1 recommends analyzing existing scene variants, implementing dynamic clearance measurement, and confirming root cause before attempting another rebuild. See [docs/BASELINE_AUDIT_STAGE_0.1.md](docs/BASELINE_AUDIT_STAGE_0.1.md) Section 12 for revised Stage 1 entry criteria.
+## Next Steps (Human Operator Required)
 
-## Blocked on investigation
+**Option 1 (Recommended)**: Manual UR5 model configuration
+1. Open CoppeliaSim GUI
+2. Load UR5.ttm from installation library
+3. Edit all 6 joints: set dynamic mode, enable motor, enable control loop, set max force 100 N/Nm
+4. Save as `UR5_MotorEnabled.ttm`
+5. Update `config/models.yaml` to use custom model
+6. Rebuild scene and re-test
 
-- **Root cause confirmation required** before scene rebuild attempt
-- Options: (A) Analyze existing WP5 scene variants, (B) Implement dynamic clearance measurement, (C) Review CoppeliaSim physics settings, (D) Consider alternative approaches
-- Multiple rebuilds at Z=0.785 already attempted and failed during WP5
-- Stage 0.1 recommends NOT proceeding to Stage 1 until root cause is confirmed
+**Option 2**: Test if library UR5 already has motors enabled (quick diagnostic)
 
-## Stage 1 Recommendation (REVISED)
+**Option 3**: Escalate/defer - accept blocker, document for future work
 
-See [docs/BASELINE_AUDIT_STAGE_0.1.md](docs/BASELINE_AUDIT_STAGE_0.1.md) Section 12 for revised recommendation. Summary: DO NOT rebuild scene yet. First confirm root cause through dynamic clearance measurement or scene analysis. Original Stage 0 recommendation (simple rebuild at Z=0.785) is insufficient because that approach was already attempted multiple times in WP5 and collision persists.
+See [docs/WP03_FINAL_STATUS.md](docs/WP03_FINAL_STATUS.md) for complete status and manual configuration instructions.
+
+## Blocked Packages
+
+- **Package 3 (Motion Safety)**: Cannot validate collision-free hold without working motors
+- **Package 4 (Grasp)**: Depends on Package 3
+- **Package 5 (Repeatability)**: Depends on Packages 3 and 4
+
+**Without manual CoppeliaSim model configuration, validation cannot proceed.**

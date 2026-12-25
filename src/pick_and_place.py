@@ -391,6 +391,52 @@ class Cell:
 
         self.joint_paths = list(self.objects["robot_joint_paths"])
         self.joints = [self.scene.getObject(p) for p in self.joint_paths]
+        
+        # PART A: Configure joints for motor control using Lua child scripts
+        # ZMQ Remote API v2 does not expose sim.setJointMode or sim.setObjectInt32Param
+        # Solution: Attach a minimal Lua child script to each joint that configures motors at sim start
+        print("[scene-build] === CONFIGURING JOINT MOTORS VIA LUA SCRIPTS ===")
+        
+        # Lua script that configures the joint for position-controlled dynamic holding
+        motor_config_script = """function sysCall_init()
+    -- Get the joint handle this script is attached to
+    jointHandle = sim.getObject('.')
+    
+    -- Configure joint for dynamic position control
+    sim.setJointMode(jointHandle, sim.jointmode_dynamic, 0)
+    
+    -- Enable motor and control loop
+    sim.setObjectInt32Param(jointHandle, sim.jointintparam_motor_enabled, 1)
+    sim.setObjectInt32Param(jointHandle, sim.jointintparam_ctrl_enabled, 1)
+    
+    -- Set maximum force/torque (100 N or Nm - reasonable for UR5)
+    sim.setObjectFloatParam(jointHandle, sim.jointfloatparam_max_force, 100.0)
+    
+    -- Set dynamics control mode to position control
+    sim.setJointDynCtrlMode(jointHandle, sim.jointdynctrl_position)
+end
+
+function sysCall_actuation()
+    -- Position control is automatic once configured
+end
+"""
+        
+        for idx, joint in enumerate(self.joints):
+            handle = int(joint.handle)
+            script_name = f"UR5_Joint{idx}_MotorConfig"
+            try:
+                # Create a child script attached to this joint
+                script_handle = self.sim.addScript(self.sim.scripttype_childscript)
+                self.sim.setObjectParent(script_handle, handle, True)
+                self.sim.setObjectAlias(script_handle, script_name)
+                self.sim.setScriptText(script_handle, motor_config_script)
+                print(f"[scene-build] joint{idx} handle={handle}: Lua motor config script attached")
+            except Exception as e:
+                print(f"[scene-build] joint{idx} handle={handle}: Lua script attach FAILED: {e}")
+                raise RuntimeError(f"Cannot configure motors for joint {idx}: {e}") from e
+        
+        print("[scene-build] === MOTOR CONFIGURATION COMPLETE ===")
+        
         rg2, _ = self.scene.loadModel(str(gripper_file))
         self.gripper = rg2
         self.jaw = self.scene.getObject(self.objects["gripper_jaw"])
@@ -618,28 +664,68 @@ class Cell:
 
     def hold_joints_until_stable(self, stage="startup"):
         previous = self.measured_joint_positions()
+        commanded_target = previous.copy()
         self.command(previous)
         tolerance = self.robot_cfg["audit_comparison_tolerance"]
         max_steps = self.task_cfg["tcp_settle_max_steps"]
         required_stable_steps = 3
         stable_steps = 0
-        print(f"[joint-hold:{stage}] measured targets rad: {previous.tolist()}")
+        
+        print(f"[joint-hold:{stage}] commanded target rad: {commanded_target.tolist()}")
+        
+        # PART B: Log simulation time before/after every step and collision query
+        print(f"[audit:{stage}] === SIMULATION TIME TRACKING ===")
+        try:
+            sim_time_initial = float(self.scene.simulation.time)
+            print(f"[audit:{stage}] Initial simulation time: {sim_time_initial:.6f}s")
+        except Exception as e:
+            print(f"[audit:{stage}] Initial sim time query FAILED: {e}")
+            sim_time_initial = None
+        
         for step in range(1, max_steps + 1):
+            # PART B: Log simulation time and wall time before step
+            wall_time_before_step = time.monotonic()
+            try:
+                sim_time_before_step = float(self.scene.simulation.time)
+            except:
+                sim_time_before_step = None
+            
             self.step()
+            
+            # PART B: Log simulation time and wall time after step
+            wall_time_after_step = time.monotonic()
+            try:
+                sim_time_after_step = float(self.scene.simulation.time)
+            except:
+                sim_time_after_step = None
+            
             current = self.measured_joint_positions()
+            drift = current - commanded_target
+            max_drift = float(np.max(np.abs(drift)))
+            
+            # Calculate time deltas
+            wall_dt_step = wall_time_after_step - wall_time_before_step
+            if sim_time_before_step is not None and sim_time_after_step is not None:
+                sim_dt_step = sim_time_after_step - sim_time_before_step
+                print(f"[joint-hold:{stage}] step {step}: wall_dt={wall_dt_step:.6f}s, sim_dt={sim_dt_step:.6f}s, sim_time={sim_time_after_step:.6f}s")
+            else:
+                print(f"[joint-hold:{stage}] step {step}: wall_dt={wall_dt_step:.6f}s, sim_time=N/A")
+            
+            print(f"[joint-hold:{stage}] step {step}: measured rad: {current.tolist()}")
+            print(f"[joint-hold:{stage}] step {step}: drift from target rad: {drift.tolist()}")
+            print(f"[joint-hold:{stage}] step {step}: max_drift: {max_drift:.9f} rad ({np.degrees(max_drift):.6f} deg)")
+            
             max_change = float(np.max(np.abs(current - previous)))
             if max_change <= tolerance:
                 stable_steps += 1
                 if stable_steps >= required_stable_steps:
                     self.q = current.copy()
-                    print(
-                        f"[joint-hold:{stage}] stable after {step} steps; "
-                        f"measured rad: {current.tolist()}"
-                    )
+                    print(f"[joint-hold:{stage}] stable after {step} steps; measured rad: {current.tolist()}")
                     return current
             else:
                 stable_steps = 0
             previous = current
+        
         raise RuntimeError(
             f"Robot joints did not stabilize within {max_steps} steps; "
             f"last maximum change was {max_change:.9g} rad."
@@ -997,6 +1083,16 @@ class Cell:
                 f"remote API call RETURN: sim.self.step after "
                 f"{time.monotonic() - step_started:.6f}s"
             )
+        
+        # PART B: Log simulation time after step, before collision queries
+        try:
+            sim_time_after_step = float(self.scene.simulation.time)
+            if diagnostics:
+                self._runtime_log(f"simulation time after step: {sim_time_after_step:.6f}s")
+        except Exception as e:
+            if diagnostics:
+                self._runtime_log(f"simulation time query after step FAILED: {e}")
+        
         try:
             self._last_simulation_state = int(self.scene.simulation.state)
         except BaseException as exc:
@@ -1022,11 +1118,31 @@ class Cell:
             if diagnostics:
                 self._runtime_log("CoppeliaSim stopped before the collision query")
             raise RuntimeError("CoppeliaSim stopped during task execution.")
+        
+        # PART B: Log simulation time before collision queries
+        try:
+            sim_time_before_collision = float(self.scene.simulation.time)
+            if diagnostics:
+                self._runtime_log(f"simulation time before collision queries: {sim_time_before_collision:.6f}s")
+        except Exception as e:
+            if diagnostics:
+                self._runtime_log(f"simulation time query before collision FAILED: {e}")
+        
         try:
             collision_started = time.monotonic()
             if diagnostics:
                 self._runtime_log("remote API calls BEGIN: collision queries")
             collision_events = self.check_collisions()
+            
+            # PART B: Log simulation time after collision queries
+            try:
+                sim_time_after_collision = float(self.scene.simulation.time)
+                if diagnostics:
+                    self._runtime_log(f"simulation time after collision queries: {sim_time_after_collision:.6f}s")
+            except Exception as e:
+                if diagnostics:
+                    self._runtime_log(f"simulation time query after collision FAILED: {e}")
+            
             collided = [
                 (event["moving_model"], event["obstacle"], event["handles"])
                 for event in collision_events if event["collided"]
