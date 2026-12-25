@@ -377,14 +377,8 @@ class Cell:
         ur5.setPose([*base, *floats(ur5.getPose())[3:]])
         self.disable_script(self.objects["robot_script"])  # avoid conflicting demo control
 
-        # Set all UR5 joints to zero configuration
-        # The UR5.ttm library model has non-zero saved joint angles that cause
-        # link3_visible to collide with the table at startup. Explicit zeroing
-        # ensures the robot starts in a collision-free home configuration.
         self.joint_paths = list(self.objects["robot_joint_paths"])
         self.joints = [self.scene.getObject(p) for p in self.joint_paths]
-        for joint in self.joints:
-            joint.joint.position = 0.0
         rg2, _ = self.scene.loadModel(str(gripper_file))
         self.gripper = rg2
         self.jaw = self.scene.getObject(self.objects["gripper_jaw"])
@@ -409,6 +403,40 @@ class Cell:
         self.disc(self.object_name(self.objects["table"]), self.geometry_cfg["table_radius"],
                   self.geometry_cfg["table_height"],
                   [base[0], base[1], self.table_z + self.geometry_cfg["table_z_offset_from_robot_base"]])
+        
+        # Measure link3/table clearance with different joint configs
+        startup_configs = [
+            ("Zero joints", [0, 0, 0, 0, 0, 0]),
+            ("Joint2: -30deg", [0, np.radians(-30), 0, 0, 0, 0]),
+            ("Joint2: -45deg", [0, np.radians(-45), 0, 0, 0, 0]),
+            ("Joint2: -60deg", [0, np.radians(-60), 0, 0, 0, 0]),
+            ("Joint2: -90deg", [0, np.radians(-90), 0, 0, 0, 0]),
+        ]
+        
+        link3 = self.scene.getObject('/UR5/joint/link/joint/link/link3_visible')
+        table = self.scene.getObject('/Table')
+        
+        print("[geometry-measurement] Base Z={:.3f}m, measuring link3/table clearance:".format(base[2]))
+        for config_name, angles in startup_configs:
+            for joint, angle in zip(self.joints, angles):
+                joint.joint.position = angle
+            
+            link3_bbox = floats(link3.model.bbSize)
+            link3_pose = floats(link3.getPose())
+            link3_min_z = link3_pose[2] - link3_bbox[2] / 2
+            
+            table_bbox = floats(table.model.bbSize)
+            table_pose = floats(table.getPose())
+            table_max_z = table_pose[2] + table_bbox[2] / 2
+            
+            clearance_mm = (link3_min_z - table_max_z) * 1000
+            safe_marker = "SAFE" if clearance_mm >= 10.0 else "FAIL"
+            print(f"[geometry-measurement] [{safe_marker}] {config_name:20s}: link3_min_z={link3_min_z:.6f}m, table_max_z={table_max_z:.6f}m, clearance={clearance_mm:6.1f}mm")
+        
+        # Set to zero joints for now (will be replaced with safe config after measurements)
+        for joint in self.joints:
+            joint.joint.position = 0.0
+        
         racks = self.workspace["racks"]
         self.source = np.array(racks["source"]["position"], float)
         self.dest = np.array(racks["destination"]["position"], float)
