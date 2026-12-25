@@ -21,7 +21,7 @@ task:
   minimum_table_clearance: 0.05
   tcp_settle_tolerance: 0.01
   tcp_settle_max_steps: 600
-  startup_collision_grace_steps: 10  # Skip collision checks for first N steps during startup settling to allow physics transients
+  startup_collision_grace_steps: 5  # Skip collision checks for first N steps during startup settling to allow physics transients
   jaw_open_position: 0.0
   jaw_hold_position: -0.031
   jaw_open_signal: signal.RG2_open
