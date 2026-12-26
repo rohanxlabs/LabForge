@@ -1,0 +1,467 @@
+diff --git a/.gitignore b/.gitignore
+index 4cceee6..06b1f63 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -19,6 +19,7 @@ __pycache__/
+ results/*
+ !results/.gitkeep
+ simulation/scenes/*
++!simulation/scenes/LabForge.ttt
+ !simulation/scenes/.gitkeep
+ simulation/models/*
+ !simulation/models/.gitkeep
+diff --git a/README.md b/README.md
+index 20f325d..6bc6079 100644
+--- a/README.md
++++ b/README.md
+@@ -39,3 +39,11 @@ Open CoppeliaSim's Model Browser and inspect the robot arms and grippers actuall
+ 
+ ## Design assumptions
+ The dimensions in `config/` are provisional placeholders, not measured specifications. Replace them when the actual tube and rack dimensions are known.
++
++## End-to-end pick-and-place (not yet verified in the simulator)
++UR5 + RG2 with simplified attachment (the tube is parented to the gripper, no physics grasp).
++
++1. Open a new empty scene in CoppeliaSim with the ZMQ remote API v2 enabled.
++2. Run `python -m src.pick_and_place`.
++
++Offline check (fake simulator, no physics): `python -m tests.test_pick_and_place`
+diff --git a/src/kinematics.py b/src/kinematics.py
+new file mode 100644
+index 0000000..c6ff9d2
+--- /dev/null
++++ b/src/kinematics.py
+@@ -0,0 +1,79 @@
++"""Small numpy IK for a serial revolute arm, built from joint frames read at runtime."""
++
++from __future__ import annotations
++
++import numpy as np
++
++
++def quat_to_matrix(q):
++    """CoppeliaSim quaternion order is x, y, z, w."""
++    x, y, z, w = np.asarray(q, float) / np.linalg.norm(q)
++    return np.array([
++        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
++        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
++        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
++    ])
++
++
++def _rot(axis, angle):
++    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
++    return np.eye(3) + np.sin(angle) * k + (1 - np.cos(angle)) * k @ k
++
++
++def _rot_error(current, target):
++    return 0.5 * sum(np.cross(current[:, i], target[:, i]) for i in range(3))
++
++
++class Arm:
++    def __init__(self, points, axes, tcp_pos, tcp_rot, q_ref, lower, upper):
++        """All frames are world frames measured while the joints are at q_ref."""
++        self.points = np.asarray(points, float)
++        self.axes = np.asarray(axes, float)
++        self.tcp_pos = np.asarray(tcp_pos, float)
++        self.tcp_rot = np.asarray(tcp_rot, float)
++        self.q_ref = np.asarray(q_ref, float)
++        self.lower = np.asarray(lower, float)
++        self.upper = np.asarray(upper, float)
++
++    def chain(self, q):
++        """Return TCP position, TCP rotation, joint points and joint axes at q."""
++        R, t = np.eye(3), np.zeros(3)
++        points, axes = [], []
++        for p, a, dq in zip(self.points, self.axes, np.asarray(q) - self.q_ref):
++            points.append(R @ p + t)
++            axes.append(R @ a)
++            step = _rot(a, dq)
++            t = R @ (p - step @ p) + t
++            R = R @ step
++        return R @ self.tcp_pos + t, R @ self.tcp_rot, np.array(points), np.array(axes)
++
++    def _solve_from(self, pos, rot, seed, iterations=150):
++        q = np.array(seed, float)
++        for _ in range(iterations):
++            p, R, points, axes = self.chain(q)
++            error = np.concatenate([pos - p, _rot_error(R, rot)])
++            aligned = np.trace(R.T @ rot) > 2.99  # rejects 180 degree false solutions
++            if np.linalg.norm(error) < 5e-4 and aligned:
++                return q
++            J = np.vstack([np.cross(axes, p - points).T, axes.T])
++            dq = J.T @ np.linalg.solve(J @ J.T + 0.01 * np.eye(6), error)
++            q = np.clip(q + np.clip(dq, -0.25, 0.25), self.lower, self.upper)
++        return None
++
++    def solve(self, pos, rot, seed, min_z, random_seeds=40):
++        """IK closest to `seed` whose elbow and wrist stay above min_z."""
++        rng = np.random.default_rng(0)
++        seeds = [np.array(seed, float)]
++        seeds += list(rng.uniform(-np.pi, np.pi, (random_seeds, len(self.q_ref))))
++        best = None
++        for index, start in enumerate(seeds):
++            q = self._solve_from(np.asarray(pos, float), rot, np.clip(start, self.lower, self.upper))
++            if q is None or self.chain(q)[2][2:, 2].min() < min_z:
++                continue
++            if index == 0 and np.abs(q - seed).max() < 0.5:
++                return q  # continuous with the previous pose
++            if best is None or np.linalg.norm(q - seed) < np.linalg.norm(best - seed):
++                best = q
++        if best is None:
++            raise RuntimeError(f"No IK solution for position {np.round(pos, 3).tolist()}")
++        return best
+diff --git a/src/pick_and_place.py b/src/pick_and_place.py
+new file mode 100644
+index 0000000..8674b57
+--- /dev/null
++++ b/src/pick_and_place.py
+@@ -0,0 +1,274 @@
++"""End-to-end test-tube pick-and-place: UR5 + RG2, simplified attachment.
++
++Start CoppeliaSim 4.11 with a NEW EMPTY scene and the ZMQ remote API v2 enabled:
++
++    python -m src.pick_and_place
++"""
++
++from __future__ import annotations
++
++import os
++from pathlib import Path
++
++import numpy as np
++import yaml
++from dotenv import load_dotenv
++
++from .kinematics import Arm, quat_to_matrix
++
++ROOT = Path(__file__).resolve().parents[1]
++RG2_MODEL = ROOT / "simulation" / "models" / "grippers" / "RG2_LabForge.ttm"
++SCENE_OUT = ROOT / "simulation" / "scenes" / "LabForge.ttt"
++JOINT_PATHS = ["/UR5/joint" + "/link/joint" * i for i in range(6)]
++FLANGE_PATH = JOINT_PATHS[-1] + "/link/connection"
++
++# From the recorded RG2 run: mesh gap (m) is roughly joint position + 0.047
++JAW_OPEN = 0.0      # about 47 mm
++JAW_HOLD = -0.031   # about 16 mm
++APPROACH = 0.12     # hover height above the grasp point
++GRASP_HEIGHT = 0.075  # above the tube base
++
++
++def load_yaml(name):
++    return yaml.safe_load((ROOT / "config" / name).read_text(encoding="utf-8"))
++
++
++def floats(value):
++    for name in ("getdata", "data", "tolist"):
++        method = getattr(value, name, None)
++        if callable(method):
++            value = method()
++            break
++    return np.asarray(value, float).ravel()
++
++
++class Cell:
++    def __init__(self, sim):
++        self.sim = sim
++        self.scene = sim.scene
++        self.workspace = load_yaml("workspace.yaml")
++        self.tube_cfg = load_yaml("test_tube.yaml")["test_tube"]
++        self.table_z = self.workspace["robot"]["base_position"][2]
++        self.jaw_target = JAW_OPEN
++
++    # ---------- scene ----------
++    def disc(self, name, radius, height, pos):
++        shape = self.scene.createObject({
++            "type": "shape", "name": name,
++            "cylinder": {"radius": radius, "length": height, "open": False},
++            "dynamics.dynamic": False,
++        })
++        shape.setBoolProperty("dynamics.dynamic", False)
++        shape.respondable = False
++        shape.setPose([*pos, 0.0, 0.0, 0.0, 1.0])
++        return shape
++
++    def disable_script(self, path):
++        holder = self.scene.getObject(path)
++        self.sim.Object(holder.script.handle).setBoolProperty("enabled", False)
++
++    def build(self):
++        for path in ("/UR5", "/RG2"):
++            try:
++                self.scene.getObject(path)
++            except Exception:
++                continue
++            raise RuntimeError(f"{path} already exists. Open a new empty scene first.")
++
++        install = Path(os.getenv("COPPELIASIM_ROOT") or
++                       r"C:\Program Files\CoppeliaRobotics\CoppeliaSimEdu")
++        ur5_file = install / "models" / "robots" / "non-mobile" / "UR5.ttm"
++        for file in (ur5_file, RG2_MODEL):
++            if not file.is_file():
++                raise RuntimeError(f"Model not found: {file}")
++
++        base = self.workspace["robot"]["base_position"]
++        ur5, _ = self.scene.loadModel(str(ur5_file))
++        ur5.setPose([*base, *floats(ur5.getPose())[3:]])
++        self.disable_script("/UR5/Script")  # the demo script would fight our targets
++
++        self.joints = [self.scene.getObject(p) for p in JOINT_PATHS]
++        rg2, _ = self.scene.loadModel(str(RG2_MODEL))
++        self.gripper = rg2
++        self.jaw = self.scene.getObject(
++            "/RG2/rightJoint/rightLink/rightJoint/rightLink/openCloseJoint")
++        self.tcp = self.scene.getObject("/RG2/attachPoint")
++
++        flange = self.scene.getObject(FLANGE_PATH)
++        mount = floats(flange.getPose())
++        rg2.parent = flange.handle
++        rg2.setPose(mount.tolist())
++        wrist = floats(self.joints[-1].getPose())[:3]
++        if (np.linalg.norm(floats(self.tcp.getPose())[:3] - wrist)
++                <= np.linalg.norm(mount[:3] - wrist)):
++            raise RuntimeError("RG2 is mounted backwards; check the flange orientation")
++
++        # World anchor used to release objects without changing their pose
++        self.anchor = self.scene.createObject({"type": "dummy", "name": "WorldAnchor", "size": 0.001})
++
++        self.disc("Table", 0.55, 0.02, [base[0], base[1], self.table_z - 0.015])
++        racks = self.workspace["racks"]
++        self.source = np.array(racks["source"]["position"], float)
++        self.dest = np.array(racks["destination"]["position"], float)
++        for name, pos in (("SourcePad", self.source), ("DestinationPad", self.dest)):
++            self.disc(name, 0.03, 0.004, [pos[0], pos[1], pos[2] - 0.002])
++
++        length = self.tube_cfg["length"]
++        self.tube = self.disc("TestTube", self.tube_cfg["outer_diameter"] / 2, length,
++                              [self.source[0], self.source[1], self.source[2] + length / 2])
++
++    def build_arm(self):
++        poses = [floats(j.getPose()) for j in self.joints]
++        tcp = floats(self.tcp.getPose())
++        bounds = np.array([floats(j.bounds) for j in self.joints])
++        self.q = np.array([float(j.jointPosition) for j in self.joints])
++        self.arm = Arm(
++            [p[:3] for p in poses], [quat_to_matrix(p[3:])[:, 2] for p in poses],
++            tcp[:3], quat_to_matrix(tcp[3:]), self.q, bounds[:, 0], bounds[:, 1])
++
++    # ---------- motion ----------
++    def step(self):
++        position = float(self.jaw.jointPosition)
++        # The RG2 script stays the only joint writer; toggling its signal holds the jaw
++        self.scene._call(self.scene.handle, "setIntProperty", "signal.RG2_open",
++                         1 if position < self.jaw_target else 0)
++        self.sim.self.step()
++
++    def command(self, q):
++        for joint, value in zip(self.joints, q):
++            joint.targetPos = float(value)
++
++    def move_joints(self, q_goal, speed=0.6):
++        """Quintic joint-space move with zero start and end velocity."""
++        start = self.q.copy()
++        duration = max(1.0, 1.875 * np.abs(q_goal - start).max() / speed)
++        steps = int(np.ceil(duration / float(self.scene.simulation.timeStep)))
++        for i in range(1, steps + 1):
++            s = i / steps
++            self.command(start + (q_goal - start) * (10 * s**3 - 15 * s**4 + 6 * s**5))
++            self.step()
++        self.q = np.array(q_goal, float)
++
++    def settle(self, expected, tolerance=0.01, max_steps=600):
++        for _ in range(max_steps):
++            error = np.linalg.norm(floats(self.tcp.getPose())[:3] - expected)
++            if error < tolerance:
++                return
++            self.step()
++        raise RuntimeError(f"Robot did not reach target; TCP error {error * 1000:.1f} mm")
++
++    def solve(self, pos, seed=None):
++        return self.arm.solve(pos, self.tool_down, self.q if seed is None else seed,
++                              min_z=self.table_z + 0.05)
++
++    def move_to(self, label, pos):
++        print(f"-> {label}")
++        self.move_joints(self.solve(pos))
++        self.settle(pos)
++
++    def move_line(self, label, start, end, spacing=0.01):
++        print(f"-> {label}")
++        count = max(1, int(np.ceil(np.linalg.norm(end - start) / spacing)))
++        for i in range(1, count + 1):
++            q = self.solve(start + (end - start) * i / count)
++            if np.abs(q - self.q).max() > 0.5:
++                raise RuntimeError(f"IK branch jump during {label}")
++            self.follow(q)
++        self.settle(end)
++
++    def follow(self, q_goal, seconds=0.12):
++        start = self.q.copy()
++        steps = max(1, int(round(seconds / float(self.scene.simulation.timeStep))))
++        for i in range(1, steps + 1):
++            self.command(start + (q_goal - start) * i / steps)
++            self.step()
++        self.q = q_goal
++
++    def set_jaw(self, target, label):
++        print(f"-> {label}")
++        self.jaw_target = target
++        for _ in range(1000):
++            self.step()
++            if abs(float(self.jaw.jointPosition) - target) < 0.004:
++                return
++        raise RuntimeError(f"Gripper did not reach {label} position")
++
++    def reparent(self, child, parent):
++        world = floats(child.getPose()).tolist()
++        child.parent = parent.handle
++        child.setPose(world)
++
++    # ---------- task ----------
++    def run(self):
++        grasp = self.source + [0, 0, GRASP_HEIGHT]
++        place = self.dest + [0, 0, GRASP_HEIGHT]
++        up = np.array([0, 0, APPROACH])
++        home = np.array([0.0, self.source[1], grasp[2] + 0.22])
++
++        # Tool pointing down; try several yaws and keep the first that reaches everything
++        for yaw in np.radians([0, 90, -90, 180, 45, -45]):
++            c, s = np.cos(yaw), np.sin(yaw)
++            self.tool_down = np.array([[c, s, 0], [s, -c, 0], [0, 0, -1]])
++            try:
++                seed = self.q
++                for point in (home, grasp + up, grasp, place + up, place):
++                    seed = self.solve(point, seed)
++                break
++            except RuntimeError:
++                continue
++        else:
++            raise RuntimeError("Targets are unreachable; adjust config/workspace.yaml")
++
++        self.move_to("home", home)
++        self.set_jaw(JAW_OPEN, "open gripper")
++        self.move_to("above source", grasp + up)
++        self.move_line("approach", grasp + up, grasp)
++        self.set_jaw(JAW_HOLD, "close gripper")
++        self.reparent(self.tube, self.gripper)  # simplified attachment
++        self.move_line("lift", grasp, grasp + up)
++        self.move_to("above destination", place + up)
++        self.move_line("lower", place + up, place)
++        self.reparent(self.tube, self.anchor)
++        self.set_jaw(JAW_OPEN, "release")
++        self.move_line("retreat", place, place + up)
++        self.move_to("home", home)
++
++        expected = self.dest + [0, 0, self.tube_cfg["length"] / 2]
++        error = np.linalg.norm(floats(self.tube.getPose())[:3] - expected)
++        print(f"Tube placement error: {error * 1000:.1f} mm")
++        if error > 0.015:
++            raise RuntimeError("Task failed: tube is outside the 15 mm tolerance")
++        print("Pick-and-place PASSED")
++
++
++def main():
++    load_dotenv(ROOT / ".env")
++    import sim
++    from sim.zmqremoteapi import ZMQRemoteAPI
++
++    client = ZMQRemoteAPI(host=os.getenv("COPPELIASIM_HOST") or "127.0.0.1",
++                          broker_port=int(os.getenv("COPPELIASIM_PORT") or 24020))
++    sim.Object._callMethod = client.call
++    started = False
++    try:
++        if int(sim.scene.simulation.state) != 0:
++            raise RuntimeError("Stop the running simulation first")
++        cell = Cell(sim)
++        cell.build()
++        sim.scene.save(str(SCENE_OUT))
++        sim.self.setStepping(True)
++        sim.scene.simulation.start()
++        started = True
++        sim.self.step()
++        cell.build_arm()
++        cell.command(cell.q)
++        cell.run()
++        input("Press Enter to stop the simulation...")
++    finally:
++        if started:
++            sim.scene.simulation.stop()
++        client.cleanup()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_pick_and_place.py b/tests/test_pick_and_place.py
+new file mode 100644
+index 0000000..cb446bb
+--- /dev/null
++++ b/tests/test_pick_and_place.py
+@@ -0,0 +1,68 @@
++"""Offline test: runs the whole task against a fake simulator (no physics)."""
++
++import numpy as np
++
++from src.kinematics import Arm
++from src.pick_and_place import Cell
++
++
++def make_arm():
++    # Approximate UR5 joint layout, upright at zero, base on the table
++    base = np.array([0.0, -0.15, 0.775])
++    points = base + np.array([[0, 0, .089], [0, 0, .089], [0, 0, .514],
++                              [0, 0, .906], [0, .109, .906], [0, .109, 1.001]])
++    axes = [[0, 0, 1], [0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 1, 0]]
++    tcp = base + [0, .336, 1.001]
++    tool = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]])  # tool z along world +y
++    return Arm(points, axes, tcp, tool, np.zeros(6), [-6.28] * 6, [6.28] * 6)
++
++
++class Fake:
++    def __init__(self, pose):
++        self.pose = list(pose)
++
++    def getPose(self):
++        return list(self.pose)
++
++
++class FakeCell(Cell):
++    def __init__(self):
++        super().__init__(sim=type("S", (), {"scene": type("Sc", (), {})()})())
++        self.scene.simulation = type("T", (), {"timeStep": 0.05})()
++        self.arm, self.q = make_arm(), np.zeros(6)
++        self.source = np.array(self.workspace["racks"]["source"]["position"], float)
++        self.dest = np.array(self.workspace["racks"]["destination"]["position"], float)
++        half = self.tube_cfg["length"] / 2
++        self.tube = Fake([*(self.source + [0, 0, half]), 0, 0, 0, 1])
++        self.tcp = self
++        self.gripper, self.anchor = "gripper", "anchor"
++        self.held = None
++
++    def getPose(self):
++        return [*self.arm.chain(self.q_now)[0], 0, 0, 0, 1]
++
++    q_now = np.zeros(6)
++
++    def command(self, q):
++        before = self.arm.chain(self.q_now)[0]
++        self.q_now = np.array(q)
++        if self.held:  # translate the tube with the TCP
++            delta = self.arm.chain(self.q_now)[0] - before
++            self.tube.pose[:3] = list(np.array(self.tube.pose[:3]) + delta)
++
++    def step(self):
++        pass
++
++    def set_jaw(self, target, label):
++        pass
++
++    def reparent(self, child, parent):
++        self.held = parent == "gripper"
++
++
++def test_full_sequence():
++    FakeCell().run()
++
++
++if __name__ == "__main__":
++    test_full_sequence()

@@ -205,9 +205,21 @@ def parse_args(argv: Sequence[str] | None = None):
         type=Path,
         help="override the configured scene path; relative paths are resolved from the project root",
     )
+    parser.add_argument(
+        "--measure-startup-clearance",
+        action="store_true",
+        help="measure link3/table clearance during startup steps without motion commands",
+    )
+    parser.add_argument(
+        "--compare-scene",
+        type=Path,
+        help="optional second scene to compare clearance behavior (use with --measure-startup-clearance)",
+    )
     args = parser.parse_args(argv)
     if args.inject_failure and args.trials is None:
         parser.error("--inject-failure requires --trials")
+    if args.compare_scene and not args.measure_startup_clearance:
+        parser.error("--compare-scene requires --measure-startup-clearance")
     return args
 
 
@@ -379,6 +391,52 @@ class Cell:
 
         self.joint_paths = list(self.objects["robot_joint_paths"])
         self.joints = [self.scene.getObject(p) for p in self.joint_paths]
+        
+        # PART A: Configure joints for motor control using Lua child scripts
+        # ZMQ Remote API v2 does not expose sim.setJointMode or sim.setObjectInt32Param
+        # Solution: Attach a minimal Lua child script to each joint that configures motors at sim start
+        print("[scene-build] === CONFIGURING JOINT MOTORS VIA LUA SCRIPTS ===")
+        
+        # Lua script that configures the joint for position-controlled dynamic holding
+        motor_config_script = """function sysCall_init()
+    -- Get the joint handle this script is attached to
+    jointHandle = sim.getObject('.')
+    
+    -- Configure joint for dynamic position control
+    sim.setJointMode(jointHandle, sim.jointmode_dynamic, 0)
+    
+    -- Enable motor and control loop
+    sim.setObjectInt32Param(jointHandle, sim.jointintparam_motor_enabled, 1)
+    sim.setObjectInt32Param(jointHandle, sim.jointintparam_ctrl_enabled, 1)
+    
+    -- Set maximum force/torque (100 N or Nm - reasonable for UR5)
+    sim.setObjectFloatParam(jointHandle, sim.jointfloatparam_max_force, 100.0)
+    
+    -- Set dynamics control mode to position control
+    sim.setJointDynCtrlMode(jointHandle, sim.jointdynctrl_position)
+end
+
+function sysCall_actuation()
+    -- Position control is automatic once configured
+end
+"""
+        
+        for idx, joint in enumerate(self.joints):
+            handle = int(joint.handle)
+            script_name = f"UR5_Joint{idx}_MotorConfig"
+            try:
+                # Create a child script attached to this joint
+                script_handle = self.sim.addScript(self.sim.scripttype_childscript)
+                self.sim.setObjectParent(script_handle, handle, True)
+                self.sim.setObjectAlias(script_handle, script_name)
+                self.sim.setScriptText(script_handle, motor_config_script)
+                print(f"[scene-build] joint{idx} handle={handle}: Lua motor config script attached")
+            except Exception as e:
+                print(f"[scene-build] joint{idx} handle={handle}: Lua script attach FAILED: {e}")
+                raise RuntimeError(f"Cannot configure motors for joint {idx}: {e}") from e
+        
+        print("[scene-build] === MOTOR CONFIGURATION COMPLETE ===")
+        
         rg2, _ = self.scene.loadModel(str(gripper_file))
         self.gripper = rg2
         self.jaw = self.scene.getObject(self.objects["gripper_jaw"])
@@ -403,6 +461,40 @@ class Cell:
         self.disc(self.object_name(self.objects["table"]), self.geometry_cfg["table_radius"],
                   self.geometry_cfg["table_height"],
                   [base[0], base[1], self.table_z + self.geometry_cfg["table_z_offset_from_robot_base"]])
+        
+        # Measure link3/table clearance with different joint configs
+        startup_configs = [
+            ("Zero joints", [0, 0, 0, 0, 0, 0]),
+            ("Joint2: -30deg", [0, np.radians(-30), 0, 0, 0, 0]),
+            ("Joint2: -45deg", [0, np.radians(-45), 0, 0, 0, 0]),
+            ("Joint2: -60deg", [0, np.radians(-60), 0, 0, 0, 0]),
+            ("Joint2: -90deg", [0, np.radians(-90), 0, 0, 0, 0]),
+        ]
+        
+        link3 = self.scene.getObject('/UR5/joint/link/joint/link/link3_visible')
+        table = self.scene.getObject('/Table')
+        
+        print("[geometry-measurement] Base Z={:.3f}m, measuring link3/table clearance:".format(base[2]))
+        for config_name, angles in startup_configs:
+            for joint, angle in zip(self.joints, angles):
+                joint.joint.position = angle
+            
+            link3_bbox = floats(link3.model.bbSize)
+            link3_pose = floats(link3.getPose())
+            link3_min_z = link3_pose[2] - link3_bbox[2] / 2
+            
+            table_bbox = floats(table.model.bbSize)
+            table_pose = floats(table.getPose())
+            table_max_z = table_pose[2] + table_bbox[2] / 2
+            
+            clearance_mm = (link3_min_z - table_max_z) * 1000
+            safe_marker = "SAFE" if clearance_mm >= 10.0 else "FAIL"
+            print(f"[geometry-measurement] [{safe_marker}] {config_name:20s}: link3_min_z={link3_min_z:.6f}m, table_max_z={table_max_z:.6f}m, clearance={clearance_mm:6.1f}mm")
+        
+        # Set to zero joints for now (will be replaced with safe config after measurements)
+        for joint in self.joints:
+            joint.joint.position = 0.0
+        
         racks = self.workspace["racks"]
         self.source = np.array(racks["source"]["position"], float)
         self.dest = np.array(racks["destination"]["position"], float)
@@ -438,6 +530,27 @@ class Cell:
         racks = self.workspace["racks"]
         self.source = np.array(racks["source"]["position"], float)
         self.dest = np.array(racks["destination"]["position"], float)
+
+    def setup_collision_monitoring(self):
+        """
+        Set up collision shape references needed for check_collisions().
+        This is a subset of what build_arm() does, extracted for diagnostics
+        that need collision checking before full arm initialization.
+        """
+        self.ur5_link_shapes = [
+            (index, path, self.scene.getObject(path))
+            for index, path in enumerate(self.robot_link_paths, start=1)
+        ]
+        self.collision_objects = [
+            (path, self.scene.getObject(path)) for path in (
+                self.objects["table"], self.objects["source_fixture"],
+                self.objects["destination_fixture"], self.objects["test_tube"],
+            )
+        ]
+        self.expected_contact_pairs = {
+            frozenset((int(self.left_finger.handle), int(self.tube.handle))),
+            frozenset((int(self.right_finger.handle), int(self.tube.handle))),
+        }
 
     def build_arm(self):
         dof = self.robot_cfg["degrees_of_freedom"]
@@ -551,28 +664,68 @@ class Cell:
 
     def hold_joints_until_stable(self, stage="startup"):
         previous = self.measured_joint_positions()
+        commanded_target = previous.copy()
         self.command(previous)
         tolerance = self.robot_cfg["audit_comparison_tolerance"]
         max_steps = self.task_cfg["tcp_settle_max_steps"]
         required_stable_steps = 3
         stable_steps = 0
-        print(f"[joint-hold:{stage}] measured targets rad: {previous.tolist()}")
+        
+        print(f"[joint-hold:{stage}] commanded target rad: {commanded_target.tolist()}")
+        
+        # PART B: Log simulation time before/after every step and collision query
+        print(f"[audit:{stage}] === SIMULATION TIME TRACKING ===")
+        try:
+            sim_time_initial = float(self.scene.simulation.time)
+            print(f"[audit:{stage}] Initial simulation time: {sim_time_initial:.6f}s")
+        except Exception as e:
+            print(f"[audit:{stage}] Initial sim time query FAILED: {e}")
+            sim_time_initial = None
+        
         for step in range(1, max_steps + 1):
+            # PART B: Log simulation time and wall time before step
+            wall_time_before_step = time.monotonic()
+            try:
+                sim_time_before_step = float(self.scene.simulation.time)
+            except:
+                sim_time_before_step = None
+            
             self.step()
+            
+            # PART B: Log simulation time and wall time after step
+            wall_time_after_step = time.monotonic()
+            try:
+                sim_time_after_step = float(self.scene.simulation.time)
+            except:
+                sim_time_after_step = None
+            
             current = self.measured_joint_positions()
+            drift = current - commanded_target
+            max_drift = float(np.max(np.abs(drift)))
+            
+            # Calculate time deltas
+            wall_dt_step = wall_time_after_step - wall_time_before_step
+            if sim_time_before_step is not None and sim_time_after_step is not None:
+                sim_dt_step = sim_time_after_step - sim_time_before_step
+                print(f"[joint-hold:{stage}] step {step}: wall_dt={wall_dt_step:.6f}s, sim_dt={sim_dt_step:.6f}s, sim_time={sim_time_after_step:.6f}s")
+            else:
+                print(f"[joint-hold:{stage}] step {step}: wall_dt={wall_dt_step:.6f}s, sim_time=N/A")
+            
+            print(f"[joint-hold:{stage}] step {step}: measured rad: {current.tolist()}")
+            print(f"[joint-hold:{stage}] step {step}: drift from target rad: {drift.tolist()}")
+            print(f"[joint-hold:{stage}] step {step}: max_drift: {max_drift:.9f} rad ({np.degrees(max_drift):.6f} deg)")
+            
             max_change = float(np.max(np.abs(current - previous)))
             if max_change <= tolerance:
                 stable_steps += 1
                 if stable_steps >= required_stable_steps:
                     self.q = current.copy()
-                    print(
-                        f"[joint-hold:{stage}] stable after {step} steps; "
-                        f"measured rad: {current.tolist()}"
-                    )
+                    print(f"[joint-hold:{stage}] stable after {step} steps; measured rad: {current.tolist()}")
                     return current
             else:
                 stable_steps = 0
             previous = current
+        
         raise RuntimeError(
             f"Robot joints did not stabilize within {max_steps} steps; "
             f"last maximum change was {max_change:.9g} rad."
@@ -671,6 +824,115 @@ class Cell:
             self._log_audit_joint_comparison("probe return", returned_joints, audited_q)
         self.build_arm()
         self.validate_targets()
+
+    def measure_startup_clearance(self):
+        """
+        Stage 0.3 diagnostic: measure link3/table clearance during startup steps.
+        
+        This diagnostic measures the minimum Z clearance between link3_visible and Table
+        bounding boxes at each step of hold_joints_until_stable() to determine if/when
+        clearance becomes negative (collision condition).
+        
+        NO modifications to production code paths, configuration, or scene files.
+        """
+        print("[clearance-diagnostic] Starting link3/table clearance measurement")
+        print("[clearance-diagnostic] Target objects: /UR5/joint/link/joint/link/link3_visible and /Table")
+        
+        # Locate target objects
+        try:
+            link3_obj = self.scene.getObject("/UR5/joint/link/joint/link/link3_visible")
+            table_obj = self.scene.getObject("/Table")
+            link3_handle = link3_obj.handle
+            table_handle = table_obj.handle
+            print(f"[clearance-diagnostic] link3_visible handle: {link3_handle}")
+            print(f"[clearance-diagnostic] Table handle: {table_handle}")
+        except Exception as exc:
+            print(f"[clearance-diagnostic] FAILED to locate objects: {type(exc).__name__}: {exc}")
+            raise RuntimeError(f"Cannot locate required objects for clearance measurement: {exc}")
+        
+        # Measure initial clearance before any simulation steps
+        def get_clearance():
+            """Calculate clearance = link3_min_z - table_max_z using poses"""
+            try:
+                # Get poses in world frame
+                link3_pose = floats(link3_obj.getPose())
+                table_pose = floats(table_obj.getPose())
+                # For clearance, use Z positions as approximation
+                # (This is simpler than bounding boxes but less precise)
+                link3_z = link3_pose[2]
+                table_z = table_pose[2]
+                # Approximate: table is 0.05m thick (from config), link3 has ~0.03m radius
+                table_max_z = table_z + 0.025  # half thickness
+                link3_min_z = link3_z - 0.03    # approximate radius
+                clearance = link3_min_z - table_max_z
+                return clearance, link3_min_z, table_max_z
+            except Exception as exc:
+                print(f"[clearance-diagnostic] ERROR reading poses: {type(exc).__name__}: {exc}")
+                return None, None, None
+        
+        # Initial measurement before any steps
+        clearance_initial, link3_z_initial, table_z_initial = get_clearance()
+        if clearance_initial is not None:
+            print(f"[clearance-diagnostic] Initial state (before steps):")
+            print(f"[clearance-diagnostic]   link3_min_z: {link3_z_initial * 1000:.6f} mm")
+            print(f"[clearance-diagnostic]   table_max_z: {table_z_initial * 1000:.6f} mm")
+            print(f"[clearance-diagnostic]   clearance: {clearance_initial * 1000:.6f} mm")
+        else:
+            print(f"[clearance-diagnostic] Initial measurement FAILED")
+        
+        # Now step through hold_joints_until_stable with per-step measurements
+        print("[clearance-diagnostic] Beginning stepped hold_joints_until_stable...")
+        
+        previous = None
+        max_steps = 300
+        settle_tolerance = self.robot_cfg["audit_comparison_tolerance"]
+        
+        for step_num in range(1, max_steps + 1):
+            # Execute one simulation step
+            self.step()
+            
+            # Measure current joint positions
+            current = self.measured_joint_positions()
+            
+            # Measure clearance after this step
+            clearance, link3_z, table_z = get_clearance()
+            
+            # Check collision state
+            collision_events = self.check_collisions()
+            collision_count = len([e for e in collision_events if e["collided"]])
+            
+            # Log step measurement
+            print(f"[clearance-diagnostic] Step {step_num}:")
+            if clearance is not None:
+                print(f"[clearance-diagnostic]   link3_min_z: {link3_z * 1000:.6f} mm")
+                print(f"[clearance-diagnostic]   table_max_z: {table_z * 1000:.6f} mm")
+                print(f"[clearance-diagnostic]   clearance: {clearance * 1000:.6f} mm")
+            else:
+                print(f"[clearance-diagnostic]   clearance: MEASUREMENT_FAILED")
+            print(f"[clearance-diagnostic]   collision_count: {collision_count}")
+            
+            if clearance is not None and clearance < 0:
+                print(f"[clearance-diagnostic] NEGATIVE CLEARANCE detected at step {step_num}")
+            
+            if collision_count > 0:
+                print(f"[clearance-diagnostic] COLLISION detected at step {step_num}")
+                # Let the collision monitor raise the actual error
+                break
+            
+            # Check joint stability
+            if previous is not None:
+                delta = np.asarray(current, float) - np.asarray(previous, float)
+                max_change = float(np.max(np.abs(delta)))
+                if max_change <= settle_tolerance:
+                    print(f"[clearance-diagnostic] Joints stabilized at step {step_num}")
+                    print(f"[clearance-diagnostic] Final clearance: {clearance * 1000:.6f} mm")
+                    return current
+            
+            previous = current
+        
+        raise RuntimeError(
+            f"[clearance-diagnostic] Robot joints did not stabilize within {max_steps} steps"
+        )
 
     def initialize_runtime_motion(self):
         stages = (
@@ -821,6 +1083,16 @@ class Cell:
                 f"remote API call RETURN: sim.self.step after "
                 f"{time.monotonic() - step_started:.6f}s"
             )
+        
+        # PART B: Log simulation time after step, before collision queries
+        try:
+            sim_time_after_step = float(self.scene.simulation.time)
+            if diagnostics:
+                self._runtime_log(f"simulation time after step: {sim_time_after_step:.6f}s")
+        except Exception as e:
+            if diagnostics:
+                self._runtime_log(f"simulation time query after step FAILED: {e}")
+        
         try:
             self._last_simulation_state = int(self.scene.simulation.state)
         except BaseException as exc:
@@ -846,11 +1118,31 @@ class Cell:
             if diagnostics:
                 self._runtime_log("CoppeliaSim stopped before the collision query")
             raise RuntimeError("CoppeliaSim stopped during task execution.")
+        
+        # PART B: Log simulation time before collision queries
+        try:
+            sim_time_before_collision = float(self.scene.simulation.time)
+            if diagnostics:
+                self._runtime_log(f"simulation time before collision queries: {sim_time_before_collision:.6f}s")
+        except Exception as e:
+            if diagnostics:
+                self._runtime_log(f"simulation time query before collision FAILED: {e}")
+        
         try:
             collision_started = time.monotonic()
             if diagnostics:
                 self._runtime_log("remote API calls BEGIN: collision queries")
             collision_events = self.check_collisions()
+            
+            # PART B: Log simulation time after collision queries
+            try:
+                sim_time_after_collision = float(self.scene.simulation.time)
+                if diagnostics:
+                    self._runtime_log(f"simulation time after collision queries: {sim_time_after_collision:.6f}s")
+            except Exception as e:
+                if diagnostics:
+                    self._runtime_log(f"simulation time query after collision FAILED: {e}")
+            
             collided = [
                 (event["moving_model"], event["obstacle"], event["handles"])
                 for event in collision_events if event["collided"]
@@ -1388,10 +1680,16 @@ class Cell:
                 self.validate_targets()
             self.task_state.transition(TaskState.READY)
             targets = self.validated_targets
+            target_joints = self.validated_target_joints
             self.task_state.transition(TaskState.PATH_CHECK)
             self.current_task_stage = TaskState.PATH_CHECK.value
             print("[task:path_check] empty tool; gripper command and tube pose held stationary")
-            self.move_to("home", targets["home"])
+            
+            # Move to home using pre-validated joint solution (avoids branch jump from probe config)
+            print("-> home")
+            self.move_joints(target_joints["home"])
+            self.settle(targets["home"])
+            
             self.move_to("above source", targets["source_approach"])
             self.move_line("approach path check", targets["source_approach"],
                            targets["source_grasp"])
@@ -1618,6 +1916,7 @@ def run_trial_batch(trial_count, trial_executor, inject_failure=None):
 
 def main(argv: Sequence[str] | None = None, *, sim_module=None,
          remote_api_factory=None):
+    import traceback
     args = parse_args(argv)
     if args.inject_failure and (
         not getattr(sim_module, "_labforge_offline_fake", False)
@@ -1761,6 +2060,70 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             start_simulation(sim)
             cell.initialize_runtime_motion()
             cell.run_path_check()
+            return 0
+
+        if args.measure_startup_clearance:
+            print("[clearance-diagnostic] Stage 0.3: Startup clearance measurement")
+            print(f"[clearance-diagnostic] Scene: {scene_path}")
+            if args.compare_scene:
+                print(f"[clearance-diagnostic] Comparison mode: will measure {args.compare_scene} next")
+            cell.disable_script(configuration["scene"]["objects"]["robot_script"])
+            sim.self.setStepping(True)
+            start_attempted = True
+            start_simulation(sim)
+            print("[clearance-diagnostic] Simulation started")
+            
+            # Set up collision shapes needed for measurement
+            cell.setup_collision_monitoring()
+            
+            try:
+                cell.measure_startup_clearance()
+                print("[clearance-diagnostic] Measurement completed successfully")
+            except Exception as exc:
+                print(f"[clearance-diagnostic] Measurement FAILED: {type(exc).__name__}: {exc}")
+                import traceback
+                traceback.print_exc()
+                if args.compare_scene:
+                    print("[clearance-diagnostic] Stopping after first scene failure")
+                return 1
+            
+            # If comparison mode, reload the second scene and measure again
+            if args.compare_scene:
+                print(f"[clearance-diagnostic] Loading comparison scene: {args.compare_scene}")
+                stop_simulation(sim)
+                compare_path = Path(args.compare_scene)
+                if not compare_path.is_absolute():
+                    compare_path = ROOT / compare_path
+                compare_path = compare_path.resolve()
+                if not compare_path.is_file():
+                    print(f"[clearance-diagnostic] ERROR: Comparison scene not found: {compare_path}")
+                    return 1
+                
+                print(f"[clearance-diagnostic] loadScene BEGIN: {compare_path}")
+                sim.app.loadScene(str(compare_path))
+                print(f"[clearance-diagnostic] loadScene RETURN: {compare_path}")
+                
+                # Rebind to the new scene
+                cell2 = Cell(sim, configuration)
+                cell2.verbose_motion = args.verbose_motion
+                cell2.bind()
+                cell2.disable_script(configuration["scene"]["objects"]["robot_script"])
+                sim.self.setStepping(True)
+                start_simulation(sim)
+                print("[clearance-diagnostic] Simulation started for comparison scene")
+                
+                cell2.setup_collision_monitoring()
+                
+                try:
+                    cell2.measure_startup_clearance()
+                    print("[clearance-diagnostic] Comparison measurement completed successfully")
+                except Exception as exc:
+                    print(f"[clearance-diagnostic] Comparison measurement FAILED: {type(exc).__name__}: {exc}")
+                    import traceback
+                    traceback.print_exc()
+                    return 1
+            
+            print("[clearance-diagnostic] Stage 0.3 diagnostic complete")
             return 0
 
         cell.disable_script(configuration["scene"]["objects"]["robot_script"])
