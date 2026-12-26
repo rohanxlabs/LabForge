@@ -53,15 +53,35 @@ def main() -> int:
         sim.self.setStepping(True)
         sim.scene.simulation.start()
         simulation_started = True
-        print("Simulation started in synchronized stepping mode.")
+        print("Simulation started in synchronized stepping mode (sysCall_thread).")
 
-        for _ in range(10):
-            sim.self.step()
-            steps_completed += 1
-            print(
-                f"Completed synchronized step {steps_completed}/10; "
-                f"simulation time: {sim.scene.simulation.time:.3f} s"
-            )
+        done = False
+        thread_error = None
+
+        def s_thread():
+            nonlocal done, steps_completed, thread_error
+            try:
+                while int(sim.scene.simulation.state) == 0:
+                    sim.self.step()
+                for _ in range(10):
+                    sim.self.step()
+                    steps_completed += 1
+                    print(
+                        f"Completed synchronized step {steps_completed}/10; "
+                        f"simulation time: {sim.scene.simulation.time:.3f} s"
+                    )
+            except BaseException as exc:
+                thread_error = exc
+            finally:
+                done = True
+
+        # Register sysCall_thread last so ZMQRemoteAPI-2-worker runs the loop
+        # synchronously without yielding between remote API calls.
+        remote_api.registerCallback("sysCall_thread", s_thread, True)
+        while not done:
+            remote_api.spinSome(1.0)
+        if thread_error is not None:
+            raise thread_error
     except KeyboardInterrupt:
         print("Interrupted; stopping simulation.", file=sys.stderr)
         exit_code = 130

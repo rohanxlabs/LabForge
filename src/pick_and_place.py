@@ -254,10 +254,73 @@ def stop_if_running(sim):
         sim.scene.simulation.stop()
 
 
+def _read_simulation_float(simulation, attr):
+    try:
+        value = getattr(simulation, attr)
+    except Exception:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    parsed = float(value)
+    return parsed if np.isfinite(parsed) else None
+
+
+_IN_STEPPING_THREAD = False
+
+
+def run_in_stepping_thread(client, sim, action):
+    """Run action inside CoppeliaSim ZMQRemoteAPI-2 sysCall_thread for true stepping.
+
+    In CoppeliaSim 4.11 ZMQRemoteAPI-2-worker.lua, main-loop clients yield on
+    every worker cycle and free-run between RPC calls. Registering
+    sysCall_thread keeps the simulation paused between explicit sim.self.step()
+    calls. Fake/mock clients without registerCallback/spinSome run directly.
+    """
+    global _IN_STEPPING_THREAD
+    register = getattr(client, "registerCallback", None)
+    spin_some = getattr(client, "spinSome", None)
+    if not callable(register) or not callable(spin_some):
+        sim.self.setStepping(True)
+        return action()
+
+    sim.self.setStepping(True)
+    done = False
+    outcome = {"value": None, "error": None}
+
+    def s_thread():
+        global _IN_STEPPING_THREAD
+        previous = _IN_STEPPING_THREAD
+        _IN_STEPPING_THREAD = True
+        try:
+            outcome["value"] = action()
+        except BaseException as exc:
+            outcome["error"] = exc
+        finally:
+            _IN_STEPPING_THREAD = previous
+            nonlocal done
+            done = True
+
+    register("sysCall_thread", s_thread, True)
+    while not done:
+        spin_some(1.0)
+    if outcome["error"] is not None:
+        raise outcome["error"]
+    return outcome["value"]
+
+
 def start_simulation(sim):
     print("[simulation] startSimulation BEGIN")
     try:
         sim.scene.simulation.start()
+        if _IN_STEPPING_THREAD:
+            waited = 0
+            while int(sim.scene.simulation.state) == 0:
+                if waited >= 100:
+                    raise RuntimeError(
+                        "CoppeliaSim did not enter running state within 100 stepping ticks."
+                    )
+                sim.self.step()
+                waited += 1
     except BaseException as exc:
         print(
             f"[simulation] startSimulation FAIL; category="
@@ -265,10 +328,23 @@ def start_simulation(sim):
             file=sys.stderr,
         )
         raise
-    print(
-        f"[simulation] startSimulation RETURN; "
-        f"state={int(sim.scene.simulation.state)}"
-    )
+    state = int(sim.scene.simulation.state)
+    sim_time = _read_simulation_float(sim.scene.simulation, "time")
+    time_step = _read_simulation_float(sim.scene.simulation, "timeStep")
+    if sim_time is None:
+        print(f"[simulation] startSimulation RETURN; state={state}")
+        return
+    print(f"[simulation] startSimulation RETURN; state={state}; sim_time={sim_time:.6f}s")
+    if time_step is not None and time_step > 0:
+        max_startup_time = time_step + max(1e-6, time_step * 0.1)
+        if sim_time > max_startup_time:
+            raise RuntimeError(
+                "Simulation time already advanced before the first client step "
+                f"(sim_time={sim_time:.6f}s, timeStep={time_step:.6f}s). "
+                "Stepping synchronization is not pausing the simulation; check "
+                "CoppeliaSim ZMQ Remote API v2 stepping mode and ensure no other "
+                "client or script is stepping the simulation."
+            )
 
 
 def classify_runtime_failure(error, simulation_state=None):
@@ -370,6 +446,8 @@ class Cell:
         })
         shape.dynamics.dynamic = bool(dynamic)
         shape.dynamics.respondable = bool(respondable)
+        if respondable:
+            shape.collidable = True
         if mass is not None:
             shape.dynamics.mass = float(mass)
         shape.setPose([*pos, 0.0, 0.0, 0.0, 1.0])
@@ -420,20 +498,32 @@ class Cell:
             "size": self.geometry_cfg["world_anchor_size"],
         })
 
-        self.disc(self.object_name(self.objects["table"]), self.geometry_cfg["table_radius"],
-                  self.geometry_cfg["table_height"],
-                  [base[0], base[1], self.table_z + self.geometry_cfg["table_z_offset_from_robot_base"]])
+        self.table = self.disc(
+            self.object_name(self.objects["table"]),
+            self.geometry_cfg["table_radius"],
+            self.geometry_cfg["table_height"],
+            [base[0], base[1], self.table_z + self.geometry_cfg["table_z_offset_from_robot_base"]],
+            dynamic=False,
+            respondable=True,
+        )
         
         for joint in self.joints:
             joint.joint.position = 0.0
         racks = self.workspace["racks"]
         self.source = np.array(racks["source"]["position"], float)
         self.dest = np.array(racks["destination"]["position"], float)
+        fixtures = []
         for path, pos in ((self.objects["source_fixture"], self.source),
                           (self.objects["destination_fixture"], self.dest)):
-            self.disc(self.object_name(path), self.geometry_cfg["fixture_radius"],
-                      self.geometry_cfg["fixture_height"],
-                      [pos[0], pos[1], pos[2] + self.geometry_cfg["fixture_z_offset"]])
+            fixtures.append(self.disc(
+                self.object_name(path),
+                self.geometry_cfg["fixture_radius"],
+                self.geometry_cfg["fixture_height"],
+                [pos[0], pos[1], pos[2] + self.geometry_cfg["fixture_z_offset"]],
+                dynamic=False,
+                respondable=True,
+            ))
+        self.source_fixture, self.destination_fixture = fixtures
 
         length = self.tube_cfg["length"]
         self.tube = self.disc(self.object_name(self.objects["test_tube"]),
@@ -457,6 +547,9 @@ class Cell:
         self.left_finger = objects[self.objects["left_finger_contact"]]
         self.right_finger = objects[self.objects["right_finger_contact"]]
         self.anchor = objects[self.objects["world_anchor"]]
+        self.table = objects[self.objects["table"]]
+        self.source_fixture = objects[self.objects["source_fixture"]]
+        self.destination_fixture = objects[self.objects["destination_fixture"]]
         self.tube = objects[self.objects["test_tube"]]
         racks = self.workspace["racks"]
         self.source = np.array(racks["source"]["position"], float)
@@ -941,7 +1034,7 @@ class Cell:
         self._runtime_stage = "ready"
 
     def configure_contact_geometry(self):
-        """Enable configured prototype dynamics and finger contact surfaces."""
+        """Enable configured prototype dynamics and static support contact surfaces."""
         self.tube.collidable = True
         self.tube.dynamics.dynamic = True
         self.tube.dynamics.respondable = True
@@ -949,6 +1042,14 @@ class Cell:
         for finger in (self.left_finger, self.right_finger):
             finger.collidable = True
             finger.dynamics.respondable = True
+        for support in (
+            getattr(self, "table", None),
+            getattr(self, "source_fixture", None),
+            getattr(self, "destination_fixture", None),
+        ):
+            if support is not None:
+                support.collidable = True
+                support.dynamics.respondable = True
 
     def grasp_evidence(self):
         evidence = read_contact_evidence(
@@ -1116,9 +1217,31 @@ class Cell:
         raise RuntimeError("RG2 closed to its configured step limit without bilateral tube contact")
 
     # ---------- motion ----------
+    def _rg2_signal_for_target(self):
+        """Map the configured jaw target to the RG2 script's open/close signal."""
+        target = float(self.jaw_target)
+        if np.isclose(
+            target,
+            float(self.task_cfg["jaw_open_position"]),
+            rtol=0.0,
+            atol=1e-12,
+        ):
+            return 1
+        if np.isclose(
+            target,
+            float(self.task_cfg["jaw_hold_position"]),
+            rtol=0.0,
+            atol=1e-12,
+        ):
+            return 0
+        raise RuntimeError(
+            f"Jaw target {target:.9g} m does not match the configured RG2 "
+            "open or close target."
+        )
+
     def step(self):
         position = float(self.jaw.joint.position)
-        signal_value = 1 if position < self.jaw_target else 0
+        signal_value = self._rg2_signal_for_target()
         if signal_value != getattr(self, "_last_rg2_signal_value", None):
             action = "open" if signal_value else "close"
             print(
@@ -1133,6 +1256,8 @@ class Cell:
             or getattr(self, "_runtime_stage", "").startswith("kinematic probe")
             or getattr(self, "_active_motion_diagnostic_label", None) is not None
         )
+        time_step = _read_simulation_float(self.scene.simulation, "timeStep")
+        sim_time_before_step = _read_simulation_float(self.scene.simulation, "time")
         if diagnostics:
             self._runtime_log("remote API call BEGIN: setIntProperty jaw signal")
         try:
@@ -1164,21 +1289,32 @@ class Cell:
                     f"error={type(exc).__name__}: {exc}"
                 )
             raise
+        step_wall_dt = time.monotonic() - step_started
         self.step_index += 1
         if diagnostics:
             self._runtime_log(
-                f"remote API call RETURN: sim.self.step after "
-                f"{time.monotonic() - step_started:.6f}s"
+                f"remote API call RETURN: sim.self.step after {step_wall_dt:.6f}s"
             )
         
-        # PART B: Log simulation time after step, before collision queries
-        try:
-            sim_time_after_step = float(self.scene.simulation.time)
-            if diagnostics:
-                self._runtime_log(f"simulation time after step: {sim_time_after_step:.6f}s")
-        except Exception as e:
-            if diagnostics:
-                self._runtime_log(f"simulation time query after step FAILED: {e}")
+        sim_time_after_step = _read_simulation_float(self.scene.simulation, "time")
+        if sim_time_after_step is not None and diagnostics:
+            self._runtime_log(f"simulation time after step: {sim_time_after_step:.6f}s")
+        if (
+            sim_time_before_step is not None
+            and sim_time_after_step is not None
+            and time_step is not None
+            and time_step > 0
+        ):
+            sim_dt = sim_time_after_step - sim_time_before_step
+            max_step_dt = time_step + max(1e-6, time_step * 0.1)
+            if sim_dt > max_step_dt:
+                raise RuntimeError(
+                    "Stepping synchronization lost during step "
+                    f"{self.step_index}: simulation time advanced by {sim_dt:.6f}s "
+                    f"(from {sim_time_before_step:.6f}s to {sim_time_after_step:.6f}s, "
+                    f"wall_dt={step_wall_dt:.6f}s) for configured timeStep "
+                    f"{time_step:.6f}s. Stopping before uncommanded physics motion."
+                )
         
         try:
             self._last_simulation_state = int(self.scene.simulation.state)
@@ -1206,29 +1342,34 @@ class Cell:
                 self._runtime_log("CoppeliaSim stopped before the collision query")
             raise RuntimeError("CoppeliaSim stopped during task execution.")
         
-        # PART B: Log simulation time before collision queries
-        try:
-            sim_time_before_collision = float(self.scene.simulation.time)
-            if diagnostics:
-                self._runtime_log(f"simulation time before collision queries: {sim_time_before_collision:.6f}s")
-        except Exception as e:
-            if diagnostics:
-                self._runtime_log(f"simulation time query before collision FAILED: {e}")
+        sim_time_before_collision = _read_simulation_float(self.scene.simulation, "time")
+        if sim_time_before_collision is not None and diagnostics:
+            self._runtime_log(
+                f"simulation time before collision queries: {sim_time_before_collision:.6f}s"
+            )
         
         try:
             collision_started = time.monotonic()
             if diagnostics:
                 self._runtime_log("remote API calls BEGIN: collision queries")
             collision_events = self.check_collisions()
-            
-            # PART B: Log simulation time after collision queries
-            try:
-                sim_time_after_collision = float(self.scene.simulation.time)
-                if diagnostics:
-                    self._runtime_log(f"simulation time after collision queries: {sim_time_after_collision:.6f}s")
-            except Exception as e:
-                if diagnostics:
-                    self._runtime_log(f"simulation time query after collision FAILED: {e}")
+            sim_time_after_collision = _read_simulation_float(self.scene.simulation, "time")
+            if sim_time_after_collision is not None and diagnostics:
+                self._runtime_log(
+                    f"simulation time after collision queries: {sim_time_after_collision:.6f}s"
+                )
+            if (
+                sim_time_after_step is not None
+                and sim_time_after_collision is not None
+                and sim_time_after_collision - sim_time_after_step > 1e-6
+            ):
+                drift_dt = sim_time_after_collision - sim_time_after_step
+                raise RuntimeError(
+                    "Stepping synchronization lost between steps: simulation time "
+                    f"advanced by {drift_dt:.6f}s (from {sim_time_after_step:.6f}s to "
+                    f"{sim_time_after_collision:.6f}s) while no step() call was in "
+                    "progress. CoppeliaSim is free-running between remote API calls."
+                )
             
             collided = [
                 (event["moving_model"], event["obstacle"], event["handles"])
@@ -1855,16 +1996,31 @@ class Cell:
             raise
 
 
+def _read_simulator_version(sim):
+    app = getattr(sim, "app", None)
+    if app is None:
+        raise RuntimeError("CoppeliaSim app handle is unavailable.")
+    for attr in ("productVersion", "version"):
+        try:
+            value = getattr(app, attr)
+        except AttributeError:
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    raise RuntimeError(
+        "CoppeliaSim app exposes neither a non-empty 'productVersion' nor 'version' property."
+    )
+
+
 def _trial_identity(sim, scene_path):
     code_files = list((ROOT / "src").glob("*.py"))
     code_files.extend((ROOT / "src" / "task_controller").glob("*.py"))
     config_files = list((ROOT / "config").glob("*.yaml"))
     try:
-        simulator_version = str(sim.app.version)
+        simulator_version = _read_simulator_version(sim)
     except Exception as exc:
         raise RuntimeError(f"Could not identify the CoppeliaSim version: {exc}") from exc
-    if not simulator_version.strip():
-        raise RuntimeError("CoppeliaSim returned an empty simulator version.")
     return {
         "code_id": sha256_paths(code_files, ROOT),
         "config_id": sha256_paths(config_files, ROOT),
@@ -2027,7 +2183,8 @@ def execute_trial(sim, configuration, scene_path, identity, trial_number,
         expected_tube_pose = [*destination, *initial_tube_pose[3:]]
         record["measurement"]["start_tube_pose_xyzw"] = initial_tube_pose
         cell.configure_contact_geometry()
-        sim.self.setStepping(True)
+        if not _IN_STEPPING_THREAD:
+            sim.self.setStepping(True)
 
         recorder.begin_stage("task_start")
         start_simulation(sim)
@@ -2289,8 +2446,12 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
                     trial_index=number,
                 )
 
-            summary, _records = run_trial_batch(
-                args.trials, execute, inject_failure=args.inject_failure
+            summary, _records = run_in_stepping_thread(
+                client,
+                sim,
+                lambda: run_trial_batch(
+                    args.trials, execute, inject_failure=args.inject_failure
+                ),
             )
             return 0 if summary["meets_27_of_30_gate"] else 1
 
@@ -2309,6 +2470,11 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
         state = int(sim.scene.simulation.state)
         scene_name = configuration["project"]["development"]["scene_name"]
         print(f"Remote API endpoint: {host}:{broker_port}")
+        try:
+            sim_version = _read_simulator_version(sim)
+        except Exception as version_exc:
+            sim_version = f"unavailable ({type(version_exc).__name__}: {version_exc})"
+        print(f"Simulator version: {sim_version}")
         print(f"Simulation state raw value: {state}")
         print(f"Scene: {scene_name} ({scene_path})")
         print(
@@ -2335,11 +2501,16 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             return 0
 
         if args.home_only:
-            sim.self.setStepping(True)
+            if hasattr(cell, "configure_contact_geometry"):
+                cell.configure_contact_geometry()
             start_attempted = True
-            start_simulation(sim)
-            cell.initialize_runtime_motion()
-            pose_error = cell.move_to_validated_joint_target("home")
+
+            def _run_home_only():
+                start_simulation(sim)
+                cell.initialize_runtime_motion()
+                return cell.move_to_validated_joint_target("home")
+
+            pose_error = run_in_stepping_thread(client, sim, _run_home_only)
             print(
                 f"Home TCP position error: {pose_error['position_error_m'] * 1000:.3f} mm; "
                 f"orientation error: {pose_error['orientation_error_degrees']:.3f} deg"
@@ -2348,11 +2519,16 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             return 0
 
         if args.path_check:
-            sim.self.setStepping(True)
+            if hasattr(cell, "configure_contact_geometry"):
+                cell.configure_contact_geometry()
             start_attempted = True
-            start_simulation(sim)
-            cell.initialize_runtime_motion()
-            cell.run_path_check()
+
+            def _run_path_check():
+                start_simulation(sim)
+                cell.initialize_runtime_motion()
+                cell.run_path_check()
+
+            run_in_stepping_thread(client, sim, _run_path_check)
             return 0
 
         if args.measure_startup_clearance:
@@ -2419,13 +2595,17 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             return 0
 
         identity = _trial_identity(sim, scene_path)
-        record = execute_trial(
+        record = run_in_stepping_thread(
+            client,
             sim,
-            configuration,
-            scene_path,
-            identity,
-            1,
-            verbose_motion=args.verbose_motion,
+            lambda: execute_trial(
+                sim,
+                configuration,
+                scene_path,
+                identity,
+                1,
+                verbose_motion=args.verbose_motion,
+            ),
         )
         return 0 if record["outcome"] == "success" else 1
     except BaseException as exc:

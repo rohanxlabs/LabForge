@@ -361,7 +361,11 @@ def test_rg2_signal_mapping_keeps_embedded_script_as_joint_writer():
     cell.sim = type("Sim", (), {"self": Stepping()})()
     cell.jaw = type("Jaw", (), {"joint": type("Joint", (), {"position": -0.02})()})()
     cell.jaw_target = 0.0
-    cell.task_cfg = {"jaw_open_signal": "signal.RG2_open"}
+    cell.task_cfg = {
+        "jaw_open_signal": "signal.RG2_open",
+        "jaw_open_position": 0.0,
+        "jaw_hold_position": -0.031,
+    }
     cell.task_state = TaskStateMachine()
     cell.step_index = 0
     cell.collision_observations = []
@@ -2987,6 +2991,225 @@ def test_robot_model_path_validation_rejects_missing_or_stale_asset():
             assert str(stale_path.resolve()) in str(exc)
         else:
             raise AssertionError("missing configured project model path was accepted")
+
+
+def test_disc_sets_collidable_when_respondable():
+    created = []
+
+    class Dynamics:
+        dynamic = False
+        respondable = False
+        mass = 0.0
+
+    class Shape:
+        def __init__(self):
+            self.collidable = False
+            self.dynamics = Dynamics()
+            self.pose = None
+
+        def setPose(self, pose):
+            self.pose = pose
+
+    class Scene:
+        def createObject(self, spec):
+            shape = Shape()
+            created.append((spec, shape))
+            return shape
+
+    cell = Cell.__new__(Cell)
+    cell.scene = Scene()
+
+    table = cell.disc("Table", 0.55, 0.02, [0.0, 0.0, 0.76], dynamic=False, respondable=True)
+    assert table.dynamics.dynamic is False
+    assert table.dynamics.respondable is True
+    assert table.collidable is True
+
+
+def test_contact_geometry_configuration_enables_static_support_surfaces():
+    class Dynamics:
+        def __init__(self, dynamic=False):
+            self.dynamic = dynamic
+            self.respondable = False
+            self.mass = 1.0
+
+    def make_shape(dynamic=False):
+        return type("Shape", (), {"collidable": False, "dynamics": Dynamics(dynamic)})()
+
+    cell = Cell.__new__(Cell)
+    cell.tube = make_shape(False)
+    cell.left_finger = make_shape(False)
+    cell.right_finger = make_shape(False)
+    cell.table = make_shape(False)
+    cell.source_fixture = make_shape(False)
+    cell.destination_fixture = make_shape(False)
+    cell.tube_cfg = {"mass": 0.010}
+
+    cell.configure_contact_geometry()
+
+    assert cell.tube.dynamics.dynamic and cell.tube.dynamics.respondable
+    assert cell.left_finger.collidable and cell.left_finger.dynamics.respondable
+    assert cell.right_finger.collidable and cell.right_finger.dynamics.respondable
+    for support in (cell.table, cell.source_fixture, cell.destination_fixture):
+        assert support.collidable is True
+        assert support.dynamics.respondable is True
+        assert support.dynamics.dynamic is False
+
+
+def test_start_simulation_rejects_free_running_startup_time():
+    def make_sim(startup_time):
+        class Simulation:
+            state = 0
+            timeStep = 0.05
+            time = 0.0
+
+            def start(self):
+                self.state = 17
+                self.time = startup_time
+
+        return type("Sim", (), {"scene": type("Scene", (), {"simulation": Simulation()})()})()
+
+    pick_and_place.start_simulation(make_sim(0.0))
+    pick_and_place.start_simulation(make_sim(0.05))
+    try:
+        pick_and_place.start_simulation(make_sim(0.6))
+    except RuntimeError as exc:
+        assert "already advanced before the first client step" in str(exc)
+        assert "0.600000s" in str(exc)
+    else:
+        raise AssertionError("start_simulation accepted free-running startup time")
+
+
+def test_step_rejects_multi_step_sim_dt_and_between_step_drift():
+    def make_cell(step_dt, collision_dt):
+        simulation = type("Simulation", (), {"state": 17, "timeStep": 0.05, "time": 0.0})()
+
+        class Scene:
+            handle = 1
+
+            def _call(self, *args):
+                pass
+
+        class Stepping:
+            def step(self):
+                simulation.time += step_dt
+
+        cell = Cell.__new__(Cell)
+        cell.scene = Scene()
+        cell.scene.simulation = simulation
+        cell.sim = type("Sim", (), {"self": Stepping()})()
+        cell.jaw = type("Jaw", (), {"joint": type("Joint", (), {"position": 0.0})()})()
+        cell.jaw_target = 0.0
+        cell.task_cfg = {
+            "jaw_open_signal": "signal.RG2_open",
+            "jaw_open_position": 0.0,
+            "jaw_hold_position": -0.031,
+            "jaw_settle_tolerance": 0.004,
+        }
+        cell.task_state = TaskStateMachine()
+        cell.step_index = 0
+        cell.collision_observations = []
+
+        def check_collisions():
+            simulation.time += collision_dt
+            return []
+
+        cell.check_collisions = check_collisions
+        return cell
+
+    ok_cell = make_cell(0.05, 0.0)
+    ok_cell.step()
+    assert ok_cell.step_index == 1
+
+    multi_step_cell = make_cell(2.60, 0.0)
+    try:
+        multi_step_cell.step()
+    except RuntimeError as exc:
+        assert "Stepping synchronization lost during step 1" in str(exc)
+        assert "2.600000s" in str(exc)
+    else:
+        raise AssertionError("step accepted multi-step free-running sim_dt")
+
+    drift_cell = make_cell(0.05, 0.10)
+    try:
+        drift_cell.step()
+    except RuntimeError as exc:
+        assert "Stepping synchronization lost between steps" in str(exc)
+        assert "0.100000s" in str(exc)
+    else:
+        raise AssertionError("step accepted simulation drift during collision queries")
+
+
+def test_rg2_signal_tracks_configured_open_and_close_targets():
+    cell = Cell.__new__(Cell)
+    cell.task_cfg = {
+        "jaw_open_position": 0.0,
+        "jaw_hold_position": -0.031,
+    }
+    cell.jaw_target = 0.0
+    assert cell._rg2_signal_for_target() == 1
+    cell.jaw_target = -0.031
+    assert cell._rg2_signal_for_target() == 0
+
+    cell.jaw_target = -0.02
+    try:
+        cell._rg2_signal_for_target()
+    except RuntimeError as exc:
+        assert "does not match the configured RG2 open or close target" in str(exc)
+    else:
+        raise AssertionError("RG2 accepted a jaw target with no defined signal")
+
+
+def test_read_simulator_version_prefers_product_version():
+    sim_v2 = type("Sim", (), {"app": type("App", (), {"productVersion": "4.11.0.2"})()})()
+    assert pick_and_place._read_simulator_version(sim_v2) == "4.11.0.2"
+    sim_legacy = type("Sim", (), {"app": type("App", (), {"version": "4.10.0"})()})()
+    assert pick_and_place._read_simulator_version(sim_legacy) == "4.10.0"
+
+
+def test_run_in_stepping_thread_registers_syscall_thread_and_propagates_result():
+    events = []
+
+    class Client:
+        def __init__(self):
+            self.cb = None
+
+        def registerCallback(self, name, func, sys_call=False):
+            events.append(("register", name, sys_call))
+            self.cb = func
+
+        def spinSome(self, timeout=None):
+            events.append(("spin", timeout))
+            self.cb()
+
+    sim = type("Sim", (), {"self": type("Self", (), {
+        "setStepping": lambda self, enabled: events.append(("setStepping", enabled))
+    })()})()
+    client = Client()
+
+    result = pick_and_place.run_in_stepping_thread(
+        client,
+        sim,
+        lambda: ("ok", pick_and_place._IN_STEPPING_THREAD),
+    )
+    assert result == ("ok", True)
+    assert pick_and_place._IN_STEPPING_THREAD is False
+    assert events == [
+        ("setStepping", True),
+        ("register", "sysCall_thread", True),
+        ("spin", 1.0),
+    ]
+
+    try:
+        pick_and_place.run_in_stepping_thread(
+            Client(),
+            sim,
+            lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+    except RuntimeError as exc:
+        assert str(exc) == "boom"
+    else:
+        raise AssertionError("run_in_stepping_thread swallowed exception")
+    assert pick_and_place._IN_STEPPING_THREAD is False
 
 
 if __name__ == "__main__":
