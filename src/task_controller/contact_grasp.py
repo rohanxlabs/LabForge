@@ -28,15 +28,14 @@ def _pair_handles(pair):
         raise ContactGraspError(f"Malformed dynamics collision pair: {pair!r}") from exc
 
 
-def _shape_contacts(shape, other_handle):
+def _shape_contact_pairs(shape):
     try:
         pairs, _points, _forces, _normals = shape.dynamics.getContacts()
     except Exception as exc:
         raise ContactGraspError(f"Dynamics contact query failed: {exc}") from exc
     if not isinstance(pairs, (list, tuple)):
         raise ContactGraspError("Dynamics contact query returned malformed collision pairs")
-    target = int(other_handle)
-    return any(target in _pair_handles(pair) for pair in pairs)
+    return tuple(_pair_handles(pair) for pair in pairs)
 
 
 @dataclass(frozen=True)
@@ -47,6 +46,7 @@ class ContactEvidence:
     gripper_handle: int
     left_contact: bool
     right_contact: bool
+    finger_surfaces_ready: bool
 
     @property
     def bilateral_contact(self):
@@ -59,13 +59,26 @@ def read_contact_evidence(tube, gripper, left_finger, right_finger):
         dynamics = tube.dynamics
         parent = tube.parent
         parent_handle = None if parent is None else _handle(parent)
+        tube_handle = _handle(tube)
+        contact_pairs = _shape_contact_pairs(tube)
+        finger_surfaces_ready = all(
+            bool(finger.collidable) and bool(finger.dynamics.respondable)
+            for finger in (left_finger, right_finger)
+        )
         return ContactEvidence(
             tube_dynamic=bool(dynamics.dynamic),
             tube_respondable=bool(dynamics.respondable),
             tube_parent_handle=parent_handle,
             gripper_handle=_handle(gripper),
-            left_contact=_shape_contacts(left_finger, tube.handle),
-            right_contact=_shape_contacts(right_finger, tube.handle),
+            left_contact=any(
+                tube_handle in pair and _handle(left_finger) in pair
+                for pair in contact_pairs
+            ),
+            right_contact=any(
+                tube_handle in pair and _handle(right_finger) in pair
+                for pair in contact_pairs
+            ),
+            finger_surfaces_ready=finger_surfaces_ready,
         )
     except ContactGraspError:
         raise
@@ -79,8 +92,14 @@ def verify_contact_grasp(evidence: ContactEvidence):
         raise ContactGraspError("Tube is not dynamically simulated")
     if not evidence.tube_respondable:
         raise ContactGraspError("Tube is not respondable to physical contact")
-    if evidence.tube_parent_handle == evidence.gripper_handle:
-        raise ContactGraspError("Tube is parented to the gripper; attachment is not a grasp")
+    if not evidence.finger_surfaces_ready:
+        raise ContactGraspError(
+            "Both configured finger contact shapes must be collidable and respondable"
+        )
+    if evidence.tube_parent_handle is not None:
+        raise ContactGraspError(
+            "Tube has a parent; parenting or attachment is not a physical grasp"
+        )
     if not evidence.left_contact or not evidence.right_contact:
         missing = []
         if not evidence.left_contact:
@@ -161,8 +180,12 @@ def verify_released(evidence: ContactEvidence):
     """Require both finger contacts to end while the tube remains an independent body."""
     if not evidence.tube_dynamic or not evidence.tube_respondable:
         raise ContactGraspError("Released tube lost its dynamic/respondable state")
-    if evidence.tube_parent_handle == evidence.gripper_handle:
-        raise ContactGraspError("Released tube remains parented to the gripper")
+    if not evidence.finger_surfaces_ready:
+        raise ContactGraspError(
+            "Both configured finger contact shapes must remain collidable and respondable"
+        )
+    if evidence.tube_parent_handle is not None:
+        raise ContactGraspError("Released tube still has a parent")
     if evidence.left_contact or evidence.right_contact:
         raise ContactGraspError("Finger contact remains after release")
     return evidence

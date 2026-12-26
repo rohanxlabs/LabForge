@@ -3,5 +3,6 @@ robot:
   install_root_env: COPPELIASIM_ROOT
   default_install_root: 'C:\Program Files\CoppeliaRobotics\CoppeliaSimEdu'
   relative_path: models/robots/non-mobile/UR5.ttm
+  project_relative_path: null # Set only to a separately reviewed LabForge model copy.
 gripper:
   project_relative_path: simulation/models/grippers/RG2_LabForge.ttm

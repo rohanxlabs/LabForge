@@ -1,4 +1,6 @@
-# WP03 Final Status: Motor Configuration Blocker (Unresolved)
+# WP03 Final Status: Motor Configuration Blocker (Historical)
+
+> **Superseded status snapshot.** Preserve this report and its failure history. Current package status and reconciled evidence are in [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md). Later retained path-check logs also show dynamic startup joint drift followed by collision; the exact internal motor configuration cause remains unverified.
 
 **Date**: 2025-12-26  
 **Status**: BLOCKED - Package 3 validation cannot proceed  

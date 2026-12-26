@@ -1,4 +1,6 @@
-# LabForge Stage 0.1 — Evidence Verification and Root Cause Correction
+# LabForge Stage 0.1 — Historical Evidence Review
+
+> **Superseded for current package status.** Preserve this audit as historical evidence. Its later Package 3 “VALIDATED” and collision-blocker-resolved conclusions rely on a kinematic probe and are not proof of dynamic joint holding. See [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md) for reconciliation with newer live logs.
 
 **Audit Date:** 2026-12-26  
 **Supersedes:** docs/BASELINE_AUDIT.md (Stage 0)  

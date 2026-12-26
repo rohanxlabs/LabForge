@@ -1,4 +1,6 @@
-# LabForge Stage 0.2 — Scene Variant and Physics Configuration Investigation
+# LabForge Stage 0.2 — Historical Scene and Physics Investigation
+
+> **Superseded for current package status.** This read-only investigation is retained as history. Its root-cause hypotheses and scene inventory describe an earlier checkout; current evidence reconciliation is in [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md).
 
 **Investigation Date:** 2026-12-26  
 **Scope:** READ-ONLY analysis of existing scene variants and configuration  

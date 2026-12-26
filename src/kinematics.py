@@ -136,21 +136,30 @@ class Arm:
         seeds = [np.array(seed, float)]
         seeds += list(rng.uniform(-np.pi, np.pi, (random_seeds, len(self.q_ref))))
         best = None
+        closest_rejected = None
         for index, start in enumerate(seeds):
             q = self._solve_from(np.asarray(pos, float), rot, np.clip(start, self.lower, self.upper))
             if q is None or self.chain(q)[2][2:, 2].min() < min_z:
                 continue
-            if index == 0 and (max_branch_jump is None
-                               or np.abs(q - seed).max() <= max_branch_jump):
+            delta = q - seed
+            max_delta = float(np.max(np.abs(delta)))
+            if max_branch_jump is not None and max_delta > max_branch_jump:
+                if closest_rejected is None or np.linalg.norm(delta) < closest_rejected[0]:
+                    closest_rejected = (float(np.linalg.norm(delta)), q.copy(), delta.copy())
+                continue
+            if index == 0:
                 return q  # continuous with the previous pose
             if best is None or np.linalg.norm(q - seed) < np.linalg.norm(best - seed):
                 best = q
         if best is None:
+            if closest_rejected is not None:
+                _distance, rejected_q, rejected_delta = closest_rejected
+                raise RuntimeError(
+                    f"No continuous IK solution within {max_branch_jump:g} rad per-joint "
+                    f"branch limit at position {np.round(pos, 3).tolist()}; closest rejected "
+                    f"candidate max delta {np.max(np.abs(rejected_delta)):.6g} rad, "
+                    f"seed={seed.tolist()}, candidate={rejected_q.tolist()}, "
+                    f"delta={rejected_delta.tolist()}"
+                )
             raise RuntimeError(f"No IK solution for position {np.round(pos, 3).tolist()}")
-        if (max_branch_jump is not None
-                and np.abs(best - seed).max() > max_branch_jump):
-            raise RuntimeError(
-                f"IK branch jump exceeds {max_branch_jump:g} rad at position "
-                f"{np.round(pos, 3).tolist()}"
-            )
         return best

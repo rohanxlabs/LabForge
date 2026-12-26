@@ -27,7 +27,15 @@ task:
   jaw_settle_tolerance: 0.004
   jaw_settle_max_steps: 1000
   candidate_tool_yaws_degrees: [0, 90, -90, 180, 45, -45]
-  placement_check_tolerance: 0.015
+  placement_check_tolerance: &placement_translation_tolerance_m 0.005
+  acceptance:
+    placement_reference: world/generated_cylinder_geometric_center_object_origin
+    reference_frame_approved: true
+    translation_tolerance_m: *placement_translation_tolerance_m
+    translation_tolerance_approved: true
+    approval_source: project_owner_simulation_acceptance
+    orientation_scored: false
+    orientation_tolerance_degrees: null
 scene_geometry:
   table_radius: 0.55
   table_height: 0.02

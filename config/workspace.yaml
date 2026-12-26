@@ -1,4 +1,7 @@
-# Provisional layout values in metres. Replace after choosing the robot and measuring racks.
+# Provisional simulation layout values in metres; they are not measured rack positions.
+# The generated cylinder's object origin is its geometric centre, at source Z plus
+# half its configured length. The simulation destination centre uses destination XYZ
+# plus half that length in Z.
 units: metres
 world:
   origin: [0.0, 0.0, 0.0]

@@ -1,88 +1,33 @@
-# LabForge — Progress
+# LabForge progress
 
-**For complete baseline status, see:**
-- **[docs/WP03_FINAL_STATUS.md](docs/WP03_FINAL_STATUS.md)** — WP03 motor configuration blocker (CURRENT)
-- [docs/BASELINE_AUDIT_STAGE_0.1.md](docs/BASELINE_AUDIT_STAGE_0.1.md) — Stage 0.1 evidence verification and root-cause correction
-- [docs/BASELINE_AUDIT.md](docs/BASELINE_AUDIT.md) — Stage 0 comprehensive audit (superseded for collision analysis)
+**Status snapshot:** 2026-12-26 15:50 local
+**Project scope:** CoppeliaSim Edu simulation only. LabForge is not validated medical or laboratory equipment and does not control real hardware.
 
-## Current gate
+The canonical gate table is in [README.md](README.md) and [docs/requirements.md](docs/requirements.md). The repository is not acceptance-ready. Preserve all failed logs and records in `results/`; these local files are ignored by Git and are not included in source archives.
 
-Package 3 (Motion and task safety) — **BLOCKED** on joint motor configuration (Python ZMQ Remote API v2 limitation)
+## Current evidence
 
-## Current Status
+- **Offline configuration/tests:** project configuration validation and fake-simulator tests are available. They establish code/config behavior only.
+- **Historical limited home result:** `results/phase2_home_only_live_measured.log` reports 0.507 mm TCP position error and 0.017° orientation error for that specific scene/run. It does not establish current dynamic startup hold, path safety, or a full task pass.
+- **Latest startup attempt:** `results/home_ik_startup_joint_hold_20261226_1546.log` reports startup joint-hold step 1 maximum drift of `0.000455043398 rad` (`0.026072°`) against `0.00001 rad` allowed. The runtime stopped during initialization; no home motion or path check followed. Cleanup called `stopSimulation` and returned. The log does not include an exact simulator build identifier.
+- **Retained full-task failure:** `results/trial-ac05d95c60e64d8ea3cac466f32f1572.json` and `results/package4_contact_grasp_live_20261226_152132_260.log` record an UR5 link3/Table collision during HOME. No grasp stage was reached; this is not contact-grasp evidence.
+- **Other IK evidence:** `results/home_ik_preflight_20261226_review2.log` got past home validation but rejected `source_approach`; the closest reported candidate exceeded the unchanged 0.5 rad per-joint limit. This is separate from the latest startup-hold failure.
+- **Package 5/6 offline update:** the current worktree now has approved simulation-only cylinder-centre metadata, a strict under-5-mm shared threshold, reset verification, schema-v2 batch/index records, safety-stop handling, and an ordered 30-record aggregator. No live transfer or batch was run; no 27/30 result is claimed.
 
-**WP03 — Zero-Joints Startup Validation** (BLOCKED)
+## G0–G6
 
-**Root cause confirmed**: UR5 joint motors are NOT configured for position-controlled dynamic holding. Zero-joints startup [0,0,0,0,0,0] rad causes massive joint drift (20-96°) under gravity, leading to link3/link4 collision with Table at steps 2-5.
+| Gate | Status | Evidence / remaining work |
+|---|---|---|
+| G0 — Scope and assumptions | **DONE as documentation** | Explicit simulation-only disclaimer; physical tube/rack properties remain assumptions. |
+| G1 — Windows setup and offline checks | **DONE for the prototype only** | Install/test steps are documented; run `python -m src.validate_config` and `python -m pytest -q`. |
+| G2 — Simulator/scene preflight | **NOT DONE for acceptance** | Historical limited checks exist; capture exact simulator build/API endpoint and identifiers for the acceptance scene. |
+| G3 — Dynamic startup and empty-tool path | **NOT DONE** | Latest startup hold failed its drift limit; motion safety remains blocked. |
+| G4 — Contact grasp/release | **NOT DONE** | Retained full-task record failed at HOME; no bilateral contact/held-transfer/release pass exists. |
+| G5 — Placement scoring | **OFFLINE IMPLEMENTED; LIVE NOT VALIDATED** | Config metadata and runtime checks share the strict under-5-mm simulation-only centre reference; orientation is measured but unscored. No prerequisite contact transfer has passed live review. |
+| G6 — Repeatability | **OFFLINE INFRASTRUCTURE IMPLEMENTED; NOT RUN** | Batch ID/order, reset, identifier, immutable-record, and safety-stop requirements are enforced offline. No live batch exists. |
 
-**Blocker**: Python ZMQ Remote API v2 does NOT expose motor configuration functions:
-- `sim.setJointMode()` - does not exist
-- `sim.setObjectInt32Param()` - does not exist
-- `sim.addScript()` / `sim.createScript()` - does not exist
-- Lua child script attachment - impossible programmatically
+## Superseded conclusions
 
-**Evidence**:
-- `results/wp03_motor_fix_20261226_000829.log`: Step 1 shows 51.7° drift in Joint1, collision at step 2
-- Earlier logs show drift progression: 0.024° → 5.4° → 13.8° → 34.2° → 81.3° → 96.7° → collision
-- Builder static measurements: zero joints has 29.7mm clearance (safe statically, fails under physics drift)
+The earlier Stage 0.1 kinematic probe and documents that called Package 3 “passed,” described the collision blocker as resolved, or asserted a confirmed motor-mode root cause are historical only. Kinematic interpolation is not dynamic joint holding. Later retained logs show startup drift and UR5/Table collision; their measured observations supersede those conclusions. The old `NEXT_STEPS.md` also described Package 3 as validated and Package 4 as ready; that status has been replaced with current blockers.
 
-**Required fix**: Manual CoppeliaSim GUI configuration of UR5 model joint properties (dynamic mode, motor enabled, control loop enabled, max force 100 N/Nm). See [docs/WP03_FINAL_STATUS.md](docs/WP03_FINAL_STATUS.md) for step-by-step instructions.
-
-**Packages blocked**: Package 3 validation cannot proceed → Packages 4 (grasp) and 5 (repeatability) also blocked.
-
-## Completed WPs
-
-| WP | Title | Commit | Live-verified? |
-|----|-------|--------|----------------|
-| WP0.1 | Stage 0.1 evidence verification | docs/BASELINE_AUDIT_STAGE_0.1.md | Verification complete |
-| WP0 | Stage 0 baseline audit | docs/BASELINE_AUDIT.md | Audit complete |
-| WP1 | Motion diagnostics | a7c0036 | No |
-| WP4 | Reconcile home target | 7a22050 | Yes (Phase 2 historical test with phase1-validation.ttt) |
-| WP5 | Scene collision investigation | docs/BASELINE_AUDIT_STAGE_0.1.md | Investigation complete (root cause confirmed: motors not configured) |
-
-## Investigation findings
-
-**Root cause — CONFIRMED (WP03 resolution).** The 33-day collision blocker is NOT due to insufficient clearance, physics settling, or scene configuration. Root cause: UR5 library model has joints in passive/kinematic mode with motors disabled. When physics simulation starts, joints fall freely under gravity despite `targetPosition` commands. Zero-joints has 29.7mm static clearance (adequate), but 20-96° uncontrolled drift causes collision within 2-5 simulation steps.
-
-**Python ZMQ Remote API v2 limitation confirmed**: The API does NOT expose legacy CoppeliaSim functions for motor configuration or script attachment. Only object-oriented interface (`.scene`, `.joint` properties) available. Motor configuration MUST be done through:
-1. Manual CoppeliaSim GUI editing (recommended), OR
-2. Pre-configured custom UR5 model
-
-**Whitelist check:** The collision at handles [23, 85] (link3_visible/Table) or [26, 85] (link4_visible/Table) is NOT whitelisted and should NEVER occur. The `ur5_base_table_mount` whitelist permits only link1_visible (base mounting contact).
-
-## Code Changes (Incomplete)
-
-**Implemented**:
-- Simulation time logging in `src/pick_and_place.py` (Part B of motor fix):
-  - `hold_joints_until_stable()`: logs sim time before/after each step
-  - `step()`: logs sim time after step, before/after collision queries
-  - Enables verification that stepping mode works correctly (pending motor fix)
-
-**Not Implemented**:
-- Motor configuration (Part A) - blocked by API limitation
-- Lua script attachment - API does not support
-- Zero-joints validation - blocked on motor configuration
-
-## Next Steps (Human Operator Required)
-
-**Option 1 (Recommended)**: Manual UR5 model configuration
-1. Open CoppeliaSim GUI
-2. Load UR5.ttm from installation library
-3. Edit all 6 joints: set dynamic mode, enable motor, enable control loop, set max force 100 N/Nm
-4. Save as `UR5_MotorEnabled.ttm`
-5. Update `config/models.yaml` to use custom model
-6. Rebuild scene and re-test
-
-**Option 2**: Test if library UR5 already has motors enabled (quick diagnostic)
-
-**Option 3**: Escalate/defer - accept blocker, document for future work
-
-See [docs/WP03_FINAL_STATUS.md](docs/WP03_FINAL_STATUS.md) for complete status and manual configuration instructions.
-
-## Blocked Packages
-
-- **Package 3 (Motion Safety)**: Cannot validate collision-free hold without working motors
-- **Package 4 (Grasp)**: Depends on Package 3
-- **Package 5 (Repeatability)**: Depends on Packages 3 and 4
-
-**Without manual CoppeliaSim model configuration, validation cannot proceed.**
+No live motion, scene edit, trial retry, or repeatability batch is authorized by this status note. Configuration was changed only to implement the explicitly specified simulation acceptance threshold and metadata; physical simulation inputs remain unchanged. See [docs/BASELINE_CLOSEOUT_STAGE_0.4.md](docs/BASELINE_CLOSEOUT_STAGE_0.4.md) for the evidence ledger and [docs/PACKAGE_4_GRASP_TEST.md](docs/PACKAGE_4_GRASP_TEST.md) for the separate one-run contact gate.

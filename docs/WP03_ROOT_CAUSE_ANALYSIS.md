@@ -1,4 +1,6 @@
-# WP03 Root-Cause Analysis: Joint Drift Under Zero-Joints Startup
+# WP03 Root-Cause Analysis: Joint Drift Under Zero-Joints Startup (Historical)
+
+> **Superseded root-cause conclusion.** Retain this analysis as historical evidence. The observed drift is supported by logs, but the precise internal motor-mode cause is not established. See [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md) for current classification.
 
 **Date**: 2025-12-25  
 **Evidence file**: `results/wp03_audit_root_cause_20261225_235840.log`  

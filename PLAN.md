@@ -8,6 +8,8 @@
 
 ---
 
+> **Current status and scope:** LabForge is a CoppeliaSim simulation prototype, not validated medical or laboratory equipment and not a real-hardware controller. The live acceptance gates are **not passed**: the latest startup log records dynamic joint drift, a retained full-task run failed at HOME on an UR5/Table collision, no live contact grasp is recorded, and no repeatability batch exists. The status table in Section 16 and [README.md](README.md) are authoritative; older roadmap snapshots below are historical and superseded where they report a gate as passed.
+
 ## 1. Project objective
 
 Build a code-controlled robotic pick-and-place system in CoppeliaSim. The robot must pick **one standard test tube** from a fixed source position and place it at a fixed destination position.
@@ -593,6 +595,8 @@ Do not start by adding every advanced planning feature at once. First establish 
 
 ## 9. Grasping strategy
 
+> **Historical design note:** The attachment-mode strategy below describes an earlier prototype plan. It is not the current runtime grasp method and must not be used as evidence of contact grasping. Current code requires simulator contact evidence; no live contact grasp has passed.
+
 A test tube is narrow and can slip or collide with the gripper. Grasping must be treated as its own engineering task.
 
 ### Stage A â€” controlled attachment for functional validation
@@ -723,6 +727,8 @@ Keep logs and machine-readable results in `results/`; keep selected screenshots 
 
 ## 13. Implementation roadmap and gates
 
+> **Historical roadmap/status snapshot.** Retain this planning history, but do not use its phase/package progress prose as the current result. The later startup-hold and HOME collision logs supersede earlier kinematic-probe and “collision resolved” conclusions. See [docs/BASELINE_CLOSEOUT_STAGE_0.4.md](docs/BASELINE_CLOSEOUT_STAGE_0.4.md) for retained evidence.
+
 The prototype already connects to CoppeliaSim and completes one fixed-pose transfer using an attachment shortcut. The work below turns that demonstration into a reproducible, testable simulation. Keep the phases in order; do not claim a physics grasp or final acceptance from the prototype result.
 
 | Phase | Work package | Exit gate |
@@ -763,7 +769,7 @@ Phase 1 is complete. Do not repeat its live build/run checks unless a code chang
 
 **Grasp relative-pose follow-up:** On bilateral contact in GRASP, the controller stores the tube-centre pose relative to TCP. Each verified step in LIFT, DESTINATION_APPROACH, and LOWER checks translation drift against 3 mm and rotation drift against a documented 5-degree limit, in addition to requiring bilateral contact. Fake-simulator tests cover 5 mm sliding despite contacts, a passing 1 mm drift, reference capture, and excessive rotation. The full offline suite passes 70 tests. The latest user-provided live attempt did not reach grasp: path-check stopped during its startup kinematic probe, and the full transfer was rejected at home by the existing 0.5 rad IK branch-jump guard. No successful live grasp is recorded; the pose guard remains unvalidated in CoppeliaSim.
 
-**Package 5 offline progress:** Added `src/trial_results.py` for per-run JSON records with unique IDs, UTC timestamps, code/config/scene hashes, simulator identifier, stage/total durations, start/expected/final tube poses, calculated translation/orientation errors, acceptance inputs, collision evidence, and failed/aborted/unscored outcomes. Runtime task runs save records on completion and errors. The owner has defined the tube-centre/world-frame translation reference and an under-5-mm target, but runtime currently hardcodes the reference as unapproved and finalizes completed runs as `unscored`; this must be reconciled before a run can count as a scored success. The provisional 15 mm motion check remains in code. Repeatability aggregation requires 30 records, at least 27 scored successes, and zero collision trials; it does not yet prove the supplied trials are chronologically consecutive. Fifty-six offline tests and configuration validation pass. No Phase 5 live trial or batch ran. The gate remains open because Phase 3/4 live gates failed or remain unvalidated and physical tube/fixture inputs remain provisional.\n\nDo not begin camera perception or real-hardware control in this milestone. They are optional follow-on projects after fixed-pose simulation passes the gates above.
+**Package 5/6 offline implementation update:** The earlier paragraph above is a historical snapshot and is superseded for the current worktree. Current configuration explicitly approves only the simulation-generated cylinder geometric centre/object origin in world coordinates and shares one strict under-5-mm tolerance between runtime and scoring; exact equality fails, orientation is measured but unscored. Schema-v2 records include expected/final world-frame poses, both error measurements, identifiers, collisions, reset verification, batch ID, and ordered trial index. The aggregator isolates an explicit batch, enforces 30 finalized ordered records, ≥27 scored successes, consistent identifiers, verified reset, and zero collisions/safety stops. Trial files remain create-exclusive, and the runner stops after safety conditions. No live transfer or batch was run; G3/G4 remain live blockers and no Package 5 or 6 acceptance result is claimed.\n\nDo not begin camera perception or real-hardware control in this milestone. They are optional follow-on projects after fixed-pose simulation passes the gates above.
 
 ### Agent execution work order
 
@@ -840,13 +846,13 @@ Do not invent physical measurements or mark provisional YAML values as confirmed
 
 **Inspect:** Current placement check, `results/` conventions, accepted measurement frames/tolerances from Package 0, and ignored/generated-file policy.
 
-**Implement:** Replace the prototype's 15 mm runtime check with the owner-defined under-5-mm translation target from the tube centre in the world frame after the measurement is verified in simulation. Keep orientation acceptance blocked until its tolerance is defined. Add a deterministic reset and repeated-run harness. Save one machine-readable record per trial under `results/`, including run ID/time, code/config/scene identifiers, outcome/failure stage, stage and total duration, start/final tube pose, placement translation/orientation error, collision events, and simulator version. Preserve partial records on failures; never report missing measurements as success.
+**Implemented offline:** The simulation-only cylinder-centre/world-frame reference and strict under-5-mm threshold are explicitly represented in configuration metadata and runtime checks. Orientation is measured but unscored. Trials record expected/final poses and errors, reset verification, code/config/scene/simulator identifiers, collision evidence, and immutable outcomes. Batch records include one batch ID and ordered index; aggregation rejects incomplete/mixed/retried/unscored/running batches and requires verified reset, at least 27/30 scored successes, and zero collisions/safety stops.
 
 **Offline tests:** Error calculations with known poses and units; reset/run isolation; result schema and unique run IDs; failed/aborted trial records; aggregate success-rate calculation, including exactly 27/30; boundaries at the accepted placement threshold; collision failures count as unsuccessful.
 
-**Live checks (approval required):** Run a single acceptance trial first. Only after it passes and reset is verified, request approval for a 30-trial batch. Do not launch unattended batches or retry individual failures to replace them. Preserve all trials and report failures as observed.
+**Live checks (human approval required):** G3 and G4 must first pass live review. Then the operator performs one visible, supervised contact-based transfer; only after that record passes review may the operator explicitly approve one 30-trial batch. Never launch unattended, retry a failed index, or restart a batch to improve its result. Preserve all outcomes and report partial safety-stopped batches honestly.
 
-**Gate:** At least 27/30 consecutive documented trials succeed, each successful placement meets the approved tolerance, and there are zero unintended collisions. All 30 outcomes and measurements are retained.
+**Gate:** Exactly 30 finalized records in one ordered batch; at least 27 scored successes; verified reset, consistent identifiers, no aborted/unscored/running records, zero collision/safety-stop trials, and all outcomes/measurements retained. This gate has not passed live.
 
 #### Package 6 â€” Delivery
 
@@ -934,20 +940,27 @@ This keeps debugging local: a failed task can be traced to connection, scene map
 
 ## 16. Current state versus planned state
 
+**Status snapshot:** 2026-12-26 15:50 local. This table supersedes the older status prose in this plan. See [README.md](README.md), [PROGRESS.md](PROGRESS.md), and [docs/requirements.md](docs/requirements.md) for the shared G0–G6 gate definitions.
+
 | Area | Current evidence/state |
 |---|---|
-| Simulator/API | CoppeliaSim Edu 4.11 and Remote API v2 connection/synchronized stepping were tested. |
-| Robot/gripper assets | UR5 and RG2 were audited and used by the prototype; final suitability and RG2 contact behavior remain open. |
-| Prototype scene | A fresh `--build-scene` and subsequent saved-scene preflight passed live. The builder rejects existing workcell paths before adding models. |
-| Fixed-pose transfer | The prior live run measured 0.1 mm. The updated saved-scene run completed twice with 0.2 mm placement error each; the repeat exited cleanly and left simulation stopped. Both use attachment mode and do not establish a physics grasp or 30-trial repeatability. |
-| Robot motion/IK | Joint, velocity, acceleration, and Cartesian IK continuity checks are implemented offline. Both approved live path checks stopped on the initial UR5/table collision; the fixed path gate is open. |
-| Gripper | RG2 signal control and offline bilateral contact verification are implemented. The tube is no longer reparented; no live contact grasp has been demonstrated. |
-| Configuration | Scene paths, robot snapshot values, workcell/model/task settings, and contact paths load from validated YAML. Physical values and acceptance inputs remain provisional. |
-| Tests | The documented module command runs fifty-six fake-simulator, configuration, motion, contact, and trial-record tests. Trial recording and 27/30 aggregation are offline-tested; no Phase 5 live trials have run. |
-| Application interface | Prototype is launched as a Python module; the planned doctor/status/run CLI is not implemented. |
-| Documentation | README and this roadmap distinguish the prototype from the physics-based goal; other architecture notes still need reconciliation. |
+| Scope | CoppeliaSim simulation only. Not medical/lab equipment, hardware control, or safety certification. |
+| Simulator/API | Baseline is CoppeliaSim Edu 4.11, ZeroMQ Remote API v2, default `127.0.0.1:24020`. Capture exact About-dialog build for each run; the latest failure record has no simulator version. |
+| Models/assets | UR5 and RG2 are CoppeliaSim library-derived prototype assets. Redistribution rights are unresolved; `.ttm` and `.ttt` files are excluded from source archives. |
+| Offline checks | Fake-simulator tests and configuration validation verify code/configuration behavior only. |
+| Preflight/home | The [historical home-only log](results/phase2_home_only_live_measured.log) reports 0.507 mm TCP position error for its specific saved scene. The [latest startup log](results/home_ik_startup_joint_hold_20261226_1546.log) fails the dynamic hold limit before home motion. |
+| Motion safety | **Blocked.** The latest startup log records 0.000455043398 rad against 0.00001 rad allowed. A [retained full-task record](results/trial-ac05d95c60e64d8ea3cac466f32f1572.json) also failed at HOME on UR5/Table collision. |
+| Contact grasp | **Not passed.** The retained full-task failure did not reach GRASP; there is no live bilateral-contact/held-transfer/release pass. |
+| Placement scoring | **Offline implemented; live blocked.** Simulation-only geometric-centre/world-frame reference, approved metadata, and strict under-5-mm runtime/scoring threshold agree. No prerequisite contact transfer has passed live review. |
+| Repeatability | **Offline safeguards implemented; not run.** Batch IDs/indexes, reset verification, immutable records, identifiers, ordered aggregation, and safety-stop handling are enforced. No live batch exists. |
+| CLI | `src.pick_and_place` is the current entry point. `src.cli` remains planned and is not implemented. |
 
-Treat prototype measurements as evidence for that run only. Do not report them as repeatability, collision-safety, or physics-grasp results.
+### Superseded conclusions
+
+- The historical 46-step kinematic probe and its zero-collision result do not establish dynamic joint holding or live path safety.
+- Earlier statements that the collision blocker was resolved, Package 3 passed, or a specific motor-mode cause was confirmed are superseded by later startup-drift and UR5/Table-collision evidence.
+- Historical attachment-mode placement measurements do not establish contact grasp, the under-5-mm acceptance target, or repeatability.
+- Offline tests do not establish CoppeliaSim physics, live contact, or hardware behavior.
 
 ## 17. Key engineering decisions
 

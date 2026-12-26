@@ -17,6 +17,13 @@ from src.kinematics import Arm, rotation_error_degrees
 import src.configuration as configuration_module
 import src.pick_and_place as pick_and_place
 from src.robot_validation import validate_joint_snapshot
+from src.robot_control import (
+    collect_joint_control_diagnostics,
+    require_model_file,
+    resolve_robot_model_path,
+    validate_joint_control_diagnostics,
+    validate_robot_script_quiescent,
+)
 from src.pick_and_place import (
     BUILD_OBJECT_PATHS,
     REQUIRED_OBJECT_PATHS,
@@ -36,9 +43,12 @@ from src.task_controller.contact_grasp import (
     verify_released,
 )
 from src.trial_results import (
+    RESET_ORIENTATION_TOLERANCE_DEGREES,
+    RESET_POSITION_TOLERANCE_M,
     TrialRecorder,
     aggregate_trials,
     finalize_trial,
+    load_trial_batch,
     load_trial_records,
     new_trial_record,
     orientation_error_degrees,
@@ -50,6 +60,7 @@ from src.trial_results import (
     sha256_paths,
     translation_error_m,
     validate_trial_record,
+    validate_trial_batch,
     verify_reset_start_pose,
 )
 
@@ -137,6 +148,9 @@ class FakeCell(Cell):
 def test_task_stops_when_bilateral_contact_is_missing():
     cell = FakeCell()
     cell.validated_targets = cell.configured_targets()
+    cell.validated_target_joints = {"home": np.zeros(6)}
+    cell.move_joints = lambda *_args, **_kwargs: None
+    cell.settle = lambda _position: {"position_error_m": 0.0}
     cell.tool_down = np.eye(3)
     try:
         cell.run()
@@ -160,13 +174,15 @@ def test_task_code_has_no_parenting_or_tube_pose_shortcut():
 
 
 def test_contact_grasp_requires_dynamic_respondable_bilateral_evidence():
-    valid = ContactEvidence(True, True, None, 99, True, True)
+    valid = ContactEvidence(True, True, None, 99, True, True, True)
     assert verify_contact_grasp(valid) is valid
     for evidence, expected in (
-        (ContactEvidence(False, True, None, 99, True, True), "not dynamically"),
-        (ContactEvidence(True, False, None, 99, True, True), "not respondable"),
-        (ContactEvidence(True, True, None, 99, True, False), "right"),
-        (ContactEvidence(True, True, 99, 99, True, True), "parented to the gripper"),
+        (ContactEvidence(False, True, None, 99, True, True, True), "not dynamically"),
+        (ContactEvidence(True, False, None, 99, True, True, True), "not respondable"),
+        (ContactEvidence(True, True, None, 99, True, False, True), "right"),
+        (ContactEvidence(True, True, 99, 99, True, True, True), "has a parent"),
+        (ContactEvidence(True, True, 123, 99, True, True, True), "has a parent"),
+        (ContactEvidence(True, True, None, 99, True, True, False), "collidable and respondable"),
     ):
         try:
             verify_contact_grasp(evidence)
@@ -174,6 +190,49 @@ def test_contact_grasp_requires_dynamic_respondable_bilateral_evidence():
             assert expected in str(exc)
         else:
             raise AssertionError(f"invalid grasp evidence was accepted: {evidence}")
+
+
+def test_contact_evidence_uses_dynamic_tube_pairs_for_bilateral_finger_contact():
+    class TubeDynamics:
+        dynamic = True
+        respondable = True
+
+        def __init__(self):
+            self.queries = 0
+
+        def getContacts(self):
+            self.queries += 1
+            return [[11, 100], [100, 12]], [], [], []
+
+    dynamics = TubeDynamics()
+    tube = type(
+        "Tube",
+        (),
+        {"handle": 100, "parent": None, "dynamics": dynamics},
+    )()
+    gripper = type("Gripper", (), {"handle": 50})()
+    finger_dynamics = type("Dynamics", (), {"respondable": True})()
+    left_finger = type(
+        "Finger", (), {"handle": 11, "collidable": True, "dynamics": finger_dynamics}
+    )()
+    right_finger = type(
+        "Finger", (), {"handle": 12, "collidable": True, "dynamics": finger_dynamics}
+    )()
+
+    evidence = read_contact_evidence(tube, gripper, left_finger, right_finger)
+
+    assert evidence.bilateral_contact
+    assert evidence.tube_dynamic and evidence.tube_respondable
+    assert evidence.finger_surfaces_ready
+    assert dynamics.queries == 1
+
+    right_finger.collidable = False
+    evidence = read_contact_evidence(tube, gripper, left_finger, right_finger)
+    assert not evidence.finger_surfaces_ready
+    with np.testing.assert_raises_regex(
+        ContactGraspError, "collidable and respondable"
+    ):
+        verify_contact_grasp(evidence)
 
 
 def _relative_pose_verification_cell(current_pose):
@@ -194,7 +253,7 @@ def _relative_pose_verification_cell(current_pose):
     cell.tube = Tube()
     cell.tcp = type("TCP", (), {"handle": 99})()
     cell.grasp_observations = [{}]
-    cell.grasp_evidence = lambda: ContactEvidence(True, True, None, 50, True, True)
+    cell.grasp_evidence = lambda: ContactEvidence(True, True, None, 50, True, True, True)
     return cell
 
 
@@ -205,6 +264,9 @@ def test_grasp_verification_rejects_sliding_tube_with_contacts_present():
         cell.verify_grasp()
     except ContactGraspError as exc:
         assert "translation drift 5.000 mm exceeds 3.000 mm" in str(exc)
+        observation = cell.grasp_observations[-1]
+        assert observation["tube_pose_tcp_xyzw"] == [0.005, 0, 0, 0, 0, 0, 1]
+        assert observation["verification_error"] == str(exc)
     else:
         raise AssertionError("sliding tube passed grasp verification despite bilateral contact")
 
@@ -245,6 +307,7 @@ def test_gripper_closure_stops_at_contact_and_fails_at_step_limit():
             ):
                 self.task_state.transition(state)
             self.grasp_reference_relative_pose = None
+            self.grasp_observations = []
             self.tube = type(
                 "Tube", (), {"getPose": lambda _, options: [0, 0, 0, 0, 0, 0, 1]}
             )()
@@ -254,10 +317,12 @@ def test_gripper_closure_stops_at_contact_and_fails_at_step_limit():
             self.steps += 1
 
         def grasp_evidence(self):
-            return next(self.evidence)
+            evidence = next(self.evidence)
+            self.grasp_observations.append({"step": self.steps})
+            return evidence
 
-    no_contact = ContactEvidence(True, True, None, 99, False, False)
-    contact = ContactEvidence(True, True, None, 99, True, True)
+    no_contact = ContactEvidence(True, True, None, 99, False, False, True)
+    contact = ContactEvidence(True, True, None, 99, True, True, True)
     cell = ClosingCell([no_contact, contact])
     assert cell.close_until_contact() is contact
     assert cell.steps == 2
@@ -302,58 +367,185 @@ def test_rg2_signal_mapping_keeps_embedded_script_as_joint_writer():
     cell.collision_observations = []
     cell.check_collisions = lambda: []
 
-    cell.step()
-    assert calls[-1] == (1, "setIntProperty", "signal.RG2_open", 1)
-    cell.jaw.joint.position = 0.0
-    cell.jaw_target = -0.031
-    cell.step()
+    output = StringIO()
+    with redirect_stdout(output):
+        cell.step()
+        cell.jaw.joint.position = 0.0
+        cell.jaw_target = -0.031
+        cell.step()
+
+    assert calls[-2] == (1, "setIntProperty", "signal.RG2_open", 1)
     assert calls[-1] == (1, "setIntProperty", "signal.RG2_open", 0)
     assert cell.step_index == 2
+    assert "[rg2-signal] name=signal.RG2_open value=1 action=open" in output.getvalue()
+    assert "[rg2-signal] name=signal.RG2_open value=0 action=close" in output.getvalue()
 
 
 def test_release_requires_contacts_to_end_without_parenting():
-    released = ContactEvidence(True, True, None, 99, False, False)
+    released = ContactEvidence(True, True, None, 99, False, False, True)
     assert verify_released(released) is released
     for evidence in (
-        ContactEvidence(True, True, None, 99, True, False),
-        ContactEvidence(True, True, 99, 99, False, False),
-        ContactEvidence(False, True, None, 99, False, False),
+        ContactEvidence(True, True, None, 99, True, False, True),
+        ContactEvidence(True, True, 99, 99, False, False, True),
+        ContactEvidence(True, True, 123, 99, False, False, True),
+        ContactEvidence(False, True, None, 99, False, False, True),
     ):
         with np.testing.assert_raises(ContactGraspError):
             verify_released(evidence)
 
 
+def _release_verification_cell(poses, contacts=None, max_steps=6):
+    task_config = configuration_module.load_configuration()["task"]["task"]
+    cell = Cell.__new__(Cell)
+    cell.task_cfg = {
+        "tcp_settle_max_steps": max_steps,
+        "placement_check_tolerance": task_config["placement_check_tolerance"],
+    }
+    cell.tube_cfg = {"length": 0.1}
+    cell.dest = np.array([0.2, 0.15, 0.775])
+    cell.task_state = TaskStateMachine()
+    for state in (
+        TaskState.VALIDATING, TaskState.READY, TaskState.HOME,
+        TaskState.GRIPPER_OPEN, TaskState.SOURCE_APPROACH, TaskState.APPROACH,
+        TaskState.GRASP, TaskState.LIFT, TaskState.DESTINATION_APPROACH,
+        TaskState.LOWER, TaskState.RELEASE,
+    ):
+        cell.task_state.transition(state)
+    cell.grasp_observations = []
+    pose_iter = iter(poses)
+    contact_iter = iter(
+        contacts or [ContactEvidence(True, True, None, 99, False, False, True)] * len(poses)
+    )
+    cell.step_index = 0
+    steps = []
+
+    def step():
+        steps.append("step")
+        cell.step_index += 1
+
+    def grasp_evidence():
+        pose = list(next(pose_iter))
+        cell.grasp_observations.append({
+            "step": cell.step_index,
+            "task_state": cell.task_state.state.value,
+            "tube_dynamic": True,
+            "tube_respondable": True,
+            "tube_parent_handle": None,
+            "left_contact": False,
+            "right_contact": False,
+            "tube_pose_world_xyzw": pose,
+        })
+        return next(contact_iter)
+
+    cell.step = step
+    cell.grasp_evidence = grasp_evidence
+    return cell, steps
+
+
+def test_release_requires_contact_loss_and_three_stable_destination_samples():
+    destination_pose = [0.2, 0.15, 0.825, 0, 0, 0, 1]
+    cell, steps = _release_verification_cell([destination_pose] * 3)
+
+    evidence = Cell.verify_release(cell)
+
+    assert not evidence.left_contact and not evidence.right_contact
+    assert len(steps) == 2
+    assert cell.grasp_observations[-1]["release_stable_samples"] == 3
+    assert np.isclose(cell.grasp_observations[-1]["destination_position_error_m"], 0.0)
+
+
+def test_release_requires_strictly_under_the_configured_translation_tolerance():
+    boundary_pose = [0.205, 0.15, 0.825, 0, 0, 0, 1]
+    cell, _steps = _release_verification_cell([boundary_pose] * 3, max_steps=3)
+    with np.testing.assert_raises_regex(ContactGraspError, "configured tolerance"):
+        Cell.verify_release(cell)
+
+    within_pose = [0.204999, 0.15, 0.825, 0, 0, 0, 1]
+    cell, _steps = _release_verification_cell([within_pose] * 3, max_steps=3)
+    assert Cell.verify_release(cell)
+
+
+def test_release_fails_when_tube_drifts_while_settling_on_destination():
+    destination_pose = [0.2, 0.15, 0.825, 0, 0, 0, 1]
+    drifted_pose = [0.204, 0.15, 0.825, 0, 0, 0, 1]
+    cell, _steps = _release_verification_cell([destination_pose, drifted_pose])
+
+    try:
+        Cell.verify_release(cell)
+    except ContactGraspError as exc:
+        assert "translation drift 4.000 mm exceeds 3.000 mm" in str(exc)
+    else:
+        raise AssertionError("moving released tube passed the destination stability gate")
+
+
+def test_release_fails_closed_if_finger_contact_remains():
+    destination_pose = [0.2, 0.15, 0.825, 0, 0, 0, 1]
+    cell, steps = _release_verification_cell(
+        [destination_pose],
+        contacts=[ContactEvidence(True, True, None, 99, True, False, True)],
+    )
+
+    with np.testing.assert_raises_regex(ContactGraspError, "Finger contact remains"):
+        Cell.verify_release(cell)
+    assert not steps
+
+
+def test_trial_record_retains_contact_observations():
+    record = new_trial_record()
+    observation = {
+        "task_state": "grasp",
+        "left_contact": True,
+        "right_contact": True,
+        "tube_pose_world_xyzw": [0, 0, 0, 0, 0, 0, 1],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        recorder = TrialRecorder(record, directory)
+        recorder.record_contact_observation(observation)
+        recorder.finish("failed", failure_stage="grasp", failure_message="test failure")
+        stored = json.loads(Path(recorder.path).read_text(encoding="utf-8"))
+
+    assert stored["contact_observations"] == [observation]
+
+
 def test_contact_reader_uses_dynamics_pairs_and_fails_closed():
     class Shape:
-        handle = 7
+        collidable = True
+        dynamics = type("Dynamics", (), {"respondable": True})()
 
-        def __init__(self, pairs):
-            self.dynamics = type("Dynamics", (), {
-                "getContacts": lambda _: (pairs, np.zeros((3, 1)),
-                                          np.zeros((3, 1)), np.zeros((3, 1))),
-            })()
+        def __init__(self, handle):
+            self.handle = handle
 
     class Tube:
-        handle = 7
+        handle = 100
         parent = None
-        dynamics = type("Dynamics", (), {"dynamic": True, "respondable": True})()
+
+        class Dynamics:
+            dynamic = True
+            respondable = True
+
+            def getContacts(self):
+                return ([[100, 31], [32, 100]], np.zeros((3, 1)),
+                        np.zeros((3, 1)), np.zeros((3, 1)))
+
+        dynamics = Dynamics()
 
     class Gripper:
         handle = 99
 
     evidence = read_contact_evidence(
-        Tube(), Gripper(), Shape([[7, 31]]), Shape([[32, 7]])
+        Tube(), Gripper(), Shape(31), Shape(32)
     )
     assert evidence.bilateral_contact
 
-    class BrokenShape:
-        handle = 8
-        dynamics = type("Dynamics", (), {
-            "getContacts": lambda _: (_ for _ in ()).throw(OSError("query failed")),
-        })()
+    class BrokenTube(Tube):
+        class Dynamics(Tube.Dynamics):
+            def getContacts(self):
+                raise OSError("query failed")
+
+        dynamics = Dynamics()
 
     with np.testing.assert_raises_regex(ContactGraspError, "contact query failed"):
-        read_contact_evidence(Tube(), Gripper(), BrokenShape(), Shape([]))
+        read_contact_evidence(BrokenTube(), Gripper(), Shape(31), Shape(32))
 
 
 def test_contact_geometry_configuration_enables_dynamic_contact_surfaces():
@@ -380,8 +572,20 @@ def test_contact_geometry_configuration_enables_dynamic_contact_surfaces():
     assert left.dynamics.respondable and right.dynamics.respondable
 
 
-def _successful_trial(*, final_position=(0.003, 0.004, 0.0), translation_limit=0.005,
-                      orientation_limit=None):
+def _verified_reset_verification():
+    return {
+        "expected_tube_pose_xyzw": [0, 0, 0, 0, 0, 0, 1],
+        "observed_tube_pose_xyzw": [0, 0, 0, 0, 0, 0, 1],
+        "position_error_m": 0.0,
+        "orientation_error_degrees": 0.0,
+        "position_tolerance_m": RESET_POSITION_TOLERANCE_M,
+        "orientation_tolerance_degrees": RESET_ORIENTATION_TOLERANCE_DEGREES,
+        "verified": True,
+    }
+
+
+def _successful_trial(*, final_position=(0.001, 0.0, 0.0), translation_limit=0.005,
+                      orientation_limit=None, batch_id=None, trial_index=None):
     record = new_trial_record(
         code_id="code-sha256:test", config_id="config-sha256:test",
         scene_id="scene-sha256:test", simulator_version="CoppeliaSim test",
@@ -389,7 +593,13 @@ def _successful_trial(*, final_position=(0.003, 0.004, 0.0), translation_limit=0
         orientation_tolerance_degrees=orientation_limit,
         reference_frame="world/tube-centre",
         reference_frame_approved=True,
+        translation_tolerance_approved=True,
+        approval_source="offline test",
+        orientation_scored=False,
+        batch_id=batch_id,
+        trial_index=trial_index,
     )
+    record["reset_verification"] = _verified_reset_verification()
     record_stage_duration(record, "approach", 1.25)
     record_tube_measurement(
         record,
@@ -405,6 +615,43 @@ def test_trial_error_calculations_use_metres_and_degrees():
     assert np.isclose(translation_error_m([0, 0, 0], [0.003, 0.004, 0]), 0.005)
     quarter_turn = [0, 0, np.sqrt(0.5), np.sqrt(0.5)]
     assert np.isclose(orientation_error_degrees([0, 0, 0, 1], quarter_turn), 90.0)
+
+
+def test_simulation_acceptance_config_has_one_approved_strict_translation_limit():
+    configuration = configuration_module.load_configuration()
+    task_values = configuration["task"]["task"]
+    acceptance = task_values["acceptance"]
+    assert task_values["placement_check_tolerance"] == 0.005
+    assert acceptance["translation_tolerance_m"] == task_values["placement_check_tolerance"]
+    assert acceptance["reference_frame_approved"] is True
+    assert acceptance["translation_tolerance_approved"] is True
+    assert acceptance["orientation_scored"] is False
+    assert acceptance["orientation_tolerance_degrees"] is None
+
+    loaded = {
+        "project.yaml": configuration["project"],
+        "workspace.yaml": configuration["workspace"],
+        "test_tube.yaml": configuration["tube"],
+        "robot_config.yaml": configuration["robot"],
+        "scene_contract.yaml": configuration["scene"],
+        "task.yaml": deepcopy(configuration["task"]),
+        "models.yaml": configuration["models"],
+    }
+    loaded["task.yaml"]["task"]["acceptance"]["translation_tolerance_m"] = 0.015
+    with patch.object(
+        configuration_module, "load_yaml", side_effect=lambda name: loaded[name]
+    ):
+        with np.testing.assert_raises_regex(ValueError, "must equal"):
+            configuration_module.load_configuration()
+
+    loaded["task.yaml"] = deepcopy(configuration["task"])
+    loaded["task.yaml"]["task"]["placement_check_tolerance"] = 0.015
+    loaded["task.yaml"]["task"]["acceptance"]["translation_tolerance_m"] = 0.015
+    with patch.object(
+        configuration_module, "load_yaml", side_effect=lambda name: loaded[name]
+    ):
+        with np.testing.assert_raises_regex(ValueError, "specified 0.005 metres"):
+            configuration_module.load_configuration()
 
 
 def test_trial_schema_and_ids_are_unique_and_keep_stage_durations():
@@ -442,26 +689,72 @@ def test_reset_pose_verification_and_trial_series_isolation():
         aggregate_trials([first, second])
 
 
-def test_trial_success_accepts_exact_boundary_and_rejects_outside_tolerance():
-    success = _successful_trial()
-    assert np.isclose(success["measurement"]["placement_translation_error_m"], 0.005)
-    outside = new_trial_record(
-        code_id="code", config_id="config", scene_id="scene", simulator_version="sim",
-        translation_tolerance_m=0.005, reference_frame="world/tube-centre",
-        reference_frame_approved=True,
+def test_batch_validation_rejects_mixed_batches_duplicate_and_missing_indexes():
+    batch_id = "batch-integrity-test"
+    records = [
+        _successful_trial(batch_id=batch_id, trial_index=index)
+        for index in range(1, 31)
+    ]
+    assert validate_trial_batch(records, expected_batch_id=batch_id) == records
+
+    mixed = list(records)
+    mixed[-1] = dict(mixed[-1], batch_id="another-batch")
+    with np.testing.assert_raises_regex(ValueError, "mixed batch IDs"):
+        aggregate_trials(mixed)
+
+    duplicate = [dict(record) for record in records]
+    duplicate[-1]["trial_index"] = 29
+    with np.testing.assert_raises_regex(ValueError, "duplicate trial indexes"):
+        validate_trial_batch(duplicate, expected_batch_id=batch_id)
+
+    missing = list(records[:-1]) + [
+        dict(records[-1], trial_index=31),
+    ]
+    with np.testing.assert_raises_regex(ValueError, "indexes must be unique and ordered"):
+        validate_trial_batch(missing, expected_batch_id=batch_id)
+
+    with np.testing.assert_raises_regex(ValueError, "exactly 30 records"):
+        validate_trial_batch(records[:-1], expected_batch_id=batch_id)
+
+
+def test_batch_loader_filters_historical_standalone_records_by_batch_id():
+    batch_id = "current-batch"
+    old_record = new_trial_record()
+    finalize_trial(
+        old_record, "aborted", total_duration_seconds=0.1,
+        failure_stage="historical", failure_message="preserved legacy record",
     )
-    record_tube_measurement(
-        outside, reference_frame="world/tube-centre",
-        start_pose_xyzw=[0, 0, 0, 0, 0, 0, 1],
-        expected_pose_xyzw=[0, 0, 0, 0, 0, 0, 1],
-        final_pose_xyzw=[0.005001, 0, 0, 0, 0, 0, 1],
-    )
-    try:
-        finalize_trial(outside, "success", total_duration_seconds=1.0)
-    except ValueError as exc:
-        assert "exceeds the accepted tolerance" in str(exc)
-    else:
-        raise AssertionError("trial outside the accepted tolerance was successful")
+    current_record = _successful_trial(batch_id=batch_id, trial_index=1)
+    with tempfile.TemporaryDirectory() as directory:
+        save_trial_record(old_record, directory)
+        save_trial_record(current_record, directory)
+        loaded = load_trial_batch(directory, batch_id, expected_count=1)
+        assert [record["run_id"] for record in loaded] == [current_record["run_id"]]
+        with np.testing.assert_raises_regex(ValueError, "mixes batch and standalone"):
+            load_trial_records(directory)
+
+
+def test_trial_success_rejects_exact_boundary_and_just_outside_tolerance():
+    for final_x in (0.005, 0.005001):
+        outside = new_trial_record(
+            code_id="code", config_id="config", scene_id="scene", simulator_version="sim",
+            translation_tolerance_m=0.005, reference_frame="world/tube-centre",
+            reference_frame_approved=True, translation_tolerance_approved=True,
+            approval_source="test", orientation_scored=False,
+        )
+        outside["reset_verification"] = _verified_reset_verification()
+        record_tube_measurement(
+            outside, reference_frame="world/tube-centre",
+            start_pose_xyzw=[0, 0, 0, 0, 0, 0, 1],
+            expected_pose_xyzw=[0, 0, 0, 0, 0, 0, 1],
+            final_pose_xyzw=[final_x, 0, 0, 0, 0, 0, 1],
+        )
+        try:
+            finalize_trial(outside, "success", total_duration_seconds=1.0)
+        except ValueError as exc:
+            assert "under the accepted tolerance" in str(exc)
+        else:
+            raise AssertionError("trial at or outside the threshold was successful")
 
 
 def test_trial_success_rejects_missing_metrics_and_unapproved_tolerance():
@@ -481,6 +774,9 @@ def test_trial_success_rejects_missing_metrics_and_unapproved_tolerance():
         code_id="code", config_id="config", scene_id="scene", simulator_version="sim",
         translation_tolerance_m=None, reference_frame="world/tube-centre",
         reference_frame_approved=True,
+        translation_tolerance_approved=True,
+        approval_source="test",
+        orientation_scored=False,
     )
     record_tube_measurement(
         no_limit, reference_frame="world/tube-centre",
@@ -488,12 +784,21 @@ def test_trial_success_rejects_missing_metrics_and_unapproved_tolerance():
         expected_pose_xyzw=[0, 0, 0, 0, 0, 0, 1],
         final_pose_xyzw=[0, 0, 0, 0, 0, 0, 1],
     )
+    no_limit["reset_verification"] = _verified_reset_verification()
     try:
         finalize_trial(no_limit, "success", total_duration_seconds=1.0)
     except ValueError as exc:
         assert "accepted translation tolerance" in str(exc)
     else:
         raise AssertionError("trial without an approved tolerance was successful")
+
+
+def test_trial_success_requires_explicit_reference_and_tolerance_approval():
+    for approval_field in ("reference_frame_approved", "translation_tolerance_approved"):
+        record = _successful_trial()
+        record["acceptance"][approval_field] = False
+        with np.testing.assert_raises_regex(ValueError, "requires owner approval|requires approval"):
+            validate_trial_record(record)
 
 
 def test_collision_trial_cannot_be_successful():
@@ -577,44 +882,123 @@ def test_saved_trial_loader_validates_records_and_identity():
             load_trial_records(directory)
 
 
+def test_legacy_unscored_trial_loads_without_being_converted():
+    record = new_trial_record()
+    finalize_trial(
+        record, "unscored", total_duration_seconds=0.1,
+        failure_stage="acceptance_definition",
+        failure_message="historical record had no approved measurement reference",
+    )
+    record["schema_version"] = 1
+    for field in ("batch_id", "trial_index", "reset_verification", "safety_stop",
+                  "safety_stop_reason"):
+        record.pop(field, None)
+    for field in (
+        "placement_reference", "translation_tolerance_approved",
+        "approval_source", "orientation_scored",
+    ):
+        record["acceptance"].pop(field, None)
+
+    with tempfile.TemporaryDirectory() as directory:
+        save_trial_record(record, directory)
+        loaded = load_trial_records(directory)[0]
+
+    assert loaded["schema_version"] == 1
+    assert loaded["outcome"] == "unscored"
+    assert loaded["acceptance"]["reference_frame_approved"] is False
+
+
 def test_trial_aggregate_counts_exactly_27_of_30_but_collision_blocks_gate():
-    records = [_successful_trial() for _ in range(27)]
-    for outcome in ("failed", "failed", "aborted"):
+    batch_id = "batch-collision-test"
+    records = [
+        _successful_trial(batch_id=batch_id, trial_index=index)
+        for index in range(1, 28)
+    ]
+    for index, outcome in enumerate(("failed", "failed", "failed"), start=28):
         record = new_trial_record(
             code_id="code-sha256:test", config_id="config-sha256:test",
             scene_id="scene-sha256:test", simulator_version="CoppeliaSim test",
+            batch_id=batch_id, trial_index=index,
         )
-        if outcome == "failed":
+        record["reset_verification"] = _verified_reset_verification()
+        if index == 28:
             record_collision_event(record, {"pair": ["robot", "table"], "expected": False})
         finalize_trial(record, outcome, total_duration_seconds=0.5,
                        failure_stage="transfer", failure_message=outcome)
         records.append(record)
 
     result = aggregate_trials(records)
-    assert result == {
-        "trials": 30, "successes": 27, "failures": 2, "aborted": 1, "unscored": 0,
-        "running": 0, "collision_trials": 2, "success_rate": 0.9,
-        "identifiers_complete": True, "identifiers_consistent": True,
-        "meets_27_of_30_gate": False,
-    }
+    assert result["trials"] == 30
+    assert result["successes"] == 27
+    assert result["failures"] == 3
+    assert result["collision_trials"] == 1
+    assert result["batch_id"] == batch_id
+    assert result["batch_ordered"] and result["reset_verified"]
+    assert result["identifiers_complete"] and result["identifiers_consistent"]
+    assert result["meets_27_of_30_gate"] is False
 
 
 def test_trial_aggregate_passes_27_of_30_only_without_collisions():
-    records = [_successful_trial() for _ in range(27)]
-    for outcome in ("failed", "failed", "aborted"):
+    batch_id = "batch-pass-test"
+    records = [
+        _successful_trial(batch_id=batch_id, trial_index=index)
+        for index in range(1, 28)
+    ]
+    for index in range(28, 31):
         record = new_trial_record(
             code_id="code-sha256:test", config_id="config-sha256:test",
             scene_id="scene-sha256:test", simulator_version="CoppeliaSim test",
+            batch_id=batch_id, trial_index=index,
         )
-        finalize_trial(record, outcome, total_duration_seconds=0.5,
-                       failure_stage="transfer", failure_message=outcome)
+        record["reset_verification"] = _verified_reset_verification()
+        finalize_trial(record, "failed", total_duration_seconds=0.5,
+                       failure_stage="transfer", failure_message="transfer failed")
         records.append(record)
     result = aggregate_trials(records)
     assert result["successes"] == 27
     assert result["success_rate"] == 0.9
     assert result["collision_trials"] == 0
     assert result["identifiers_complete"] and result["identifiers_consistent"]
+    assert result["batch_identity_complete"] and result["batch_ordered"]
+    assert result["reset_verified"] and result["outcomes_complete"]
     assert result["meets_27_of_30_gate"] is True
+
+
+def test_repeatability_gate_rejects_unscored_running_and_aborted_records():
+    batch_id = "batch-outcome-test"
+    for final_outcome in ("unscored", "running", "aborted"):
+        records = [
+            _successful_trial(batch_id=batch_id, trial_index=index)
+            for index in range(1, 28)
+        ]
+        for index in (28, 29):
+            record = new_trial_record(
+                code_id="code-sha256:test", config_id="config-sha256:test",
+                scene_id="scene-sha256:test", simulator_version="CoppeliaSim test",
+                batch_id=batch_id, trial_index=index,
+            )
+            record["reset_verification"] = _verified_reset_verification()
+            finalize_trial(
+                record, "failed", total_duration_seconds=0.5,
+                failure_stage="transfer", failure_message="ordinary transfer failure",
+            )
+            records.append(record)
+        last = new_trial_record(
+            code_id="code-sha256:test", config_id="config-sha256:test",
+            scene_id="scene-sha256:test", simulator_version="CoppeliaSim test",
+            batch_id=batch_id, trial_index=30,
+        )
+        last["reset_verification"] = _verified_reset_verification()
+        if final_outcome != "running":
+            finalize_trial(
+                last, final_outcome, total_duration_seconds=0.5,
+                failure_stage="transfer", failure_message=final_outcome,
+            )
+        records.append(last)
+
+        result = aggregate_trials(records)
+        assert result["successes"] == 27
+        assert result["meets_27_of_30_gate"] is False
 
 
 def test_fake_three_trial_batch_injects_one_failure_and_aggregates_two_successes():
@@ -645,7 +1029,7 @@ def test_fake_three_trial_batch_injects_one_failure_and_aggregates_two_successes
     injected_modes = []
 
     with tempfile.TemporaryDirectory() as directory:
-        def execute_fake_trial(trial_number, injected_mode):
+        def execute_fake_trial(trial_number, injected_mode, batch_id):
             fake_sim.reload()
             fake_sim.start()
             injected_modes.append(injected_mode)
@@ -657,17 +1041,23 @@ def test_fake_three_trial_batch_injects_one_failure_and_aggregates_two_successes
                             config_id="config-sha256:test",
                             scene_id="scene-sha256:test",
                             simulator_version="CoppeliaSim test",
+                            batch_id=batch_id,
+                            trial_index=trial_number,
                         ),
                         directory,
                     )
                     return_record = recorder.record
                     recorder.finish(
                         "failed",
-                        failure_stage="target_validation",
-                        failure_message="Injected unreachable-target failure.",
+                        failure_stage="transfer",
+                        failure_message="Injected ordinary trial failure.",
                     )
                     return return_record
-                record = _successful_trial(final_position=(0.001, 0.0, 0.0))
+                record = _successful_trial(
+                    final_position=(0.001, 0.0, 0.0),
+                    batch_id=batch_id,
+                    trial_index=trial_number,
+                )
                 save_trial_record(record, directory)
                 return record
             finally:
@@ -684,14 +1074,81 @@ def test_fake_three_trial_batch_injects_one_failure_and_aggregates_two_successes
         assert summary["collision_trials"] == 0
         assert summary["meets_27_of_30_gate"] is False
         assert [record["failure_stage"] for record in records] == [
-            None, "target_validation", None,
+            None, "transfer", None,
         ]
         assert injected_modes == [None, "unreachable-target", None]
         assert (fake_sim.loads, fake_sim.starts, fake_sim.stops) == (3, 3, 3)
         assert fake_sim.state == 0
         assert len(load_trial_records(directory)) == 3
         assert "Scored successes / N: 2 / 3" in output.getvalue()
-        assert "target_validation=1" in output.getvalue()
+        assert "transfer=1" in output.getvalue()
+
+
+def test_fake_thirty_trial_batch_passes_only_at_27_successes_and_zero_collisions():
+    executed_indexes = []
+    with tempfile.TemporaryDirectory() as directory:
+        def execute_fake_trial(index, injection, batch_id):
+            assert injection is None
+            executed_indexes.append(index)
+            if index <= 27:
+                record = _successful_trial(batch_id=batch_id, trial_index=index)
+            else:
+                record = new_trial_record(
+                    code_id="code-sha256:test", config_id="config-sha256:test",
+                    scene_id="scene-sha256:test", simulator_version="CoppeliaSim test",
+                    batch_id=batch_id, trial_index=index,
+                )
+                record["reset_verification"] = _verified_reset_verification()
+                finalize_trial(
+                    record, "failed", total_duration_seconds=0.5,
+                    failure_stage="transfer", failure_message="ordinary transfer failure",
+                )
+            save_trial_record(record, directory)
+            return record
+
+        with redirect_stdout(StringIO()) as output:
+            summary, records = pick_and_place.run_trial_batch(30, execute_fake_trial)
+
+        batch_id = summary["batch_id"]
+        loaded = load_trial_batch(directory, batch_id)
+        assert executed_indexes == list(range(1, 31))
+        assert len(records) == len(loaded) == 30
+        assert summary["successes"] == 27
+        assert summary["failures"] == 3
+        assert summary["collision_trials"] == 0
+        assert summary["batch_ordered"] and summary["reset_verified"]
+        assert summary["meets_27_of_30_gate"] is True
+        assert "Gate result: PASS" in output.getvalue()
+
+
+def test_trial_batch_stops_after_a_collision_safety_stop():
+    calls = []
+
+    with tempfile.TemporaryDirectory() as directory:
+        def execute_trial(index, _injection, batch_id):
+            calls.append(index)
+            record = new_trial_record(
+                code_id="code", config_id="config", scene_id="scene",
+                simulator_version="CoppeliaSim test", batch_id=batch_id, trial_index=index,
+            )
+            record_collision_event(record, {"pair": ["ur5", "table"], "expected": False})
+            record["safety_stop"] = True
+            record["safety_stop_reason"] = "unexpected_collision"
+            recorder = TrialRecorder(record, directory)
+            recorder.finish(
+                "failed", failure_stage="home", failure_message="unexpected collision",
+            )
+            return record
+
+        with redirect_stdout(StringIO()) as output:
+            summary, records = pick_and_place.run_trial_batch(30, execute_trial)
+
+    assert calls == [1]
+    assert len(records) == 1
+    assert summary["trials"] == 1
+    assert summary["collision_trials"] == 1
+    assert summary["meets_27_of_30_gate"] is False
+    assert "SAFETY STOP: unexpected_collision" in output.getvalue()
 
 
 def test_offline_failure_modes_finalize_and_leave_fake_simulator_stopped():
@@ -723,15 +1180,28 @@ def test_offline_failure_modes_finalize_and_leave_fake_simulator_stopped():
             events.append("stop")
 
     class FakeTube:
+        def __init__(self, pose):
+            self.pose = pose
+
         def getPose(self):
-            return [0, 0, 0, 0, 0, 0, 1]
+            return self.pose
 
     class FakeTrialCell:
+        pose_offset_m = 0.0
+        completion_pose = None
+
         def __init__(self, sim, configuration):
             self.sim = sim
-            self.tube = FakeTube()
-            self.dest = [0.2, 0.1, 0.3]
-            self.tube_cfg = {"length": 0.1}
+            source = configuration["workspace"]["racks"]["source"]["position"]
+            tube_length = configuration["tube"]["test_tube"]["length"]
+            self.tube = FakeTube([
+                source[0] + self.pose_offset_m,
+                source[1],
+                source[2] + tube_length / 2,
+                0, 0, 0, 1,
+            ])
+            self.dest = configuration["workspace"]["racks"]["destination"]["position"]
+            self.tube_cfg = {"length": tube_length}
             self.collision_observations = []
             self.task_state = TaskStateMachine()
 
@@ -747,8 +1217,8 @@ def test_offline_failure_modes_finalize_and_leave_fake_simulator_stopped():
         def report_robot_binding(self):
             events.append("report")
 
-        def disable_script(self, path):
-            events.append("disable")
+        def validate_startup_control_configuration(self):
+            events.append("validate-control")
 
         def configure_contact_geometry(self):
             events.append("configure")
@@ -758,6 +1228,8 @@ def test_offline_failure_modes_finalize_and_leave_fake_simulator_stopped():
 
         def run(self):
             events.append("run")
+            if self.completion_pose is not None:
+                self.tube.pose = list(self.completion_pose)
             self.task_state.state = TaskState.COMPLETE
 
     sim = FakeSimulation()
@@ -796,10 +1268,17 @@ def test_offline_failure_modes_finalize_and_leave_fake_simulator_stopped():
         assert len(load_trial_records(directory)) == 3
 
         events.clear()
+        unapproved_configuration = deepcopy(configuration)
+        unapproved_configuration["task"]["task"]["acceptance"][
+            "reference_frame_approved"
+        ] = False
+        unapproved_configuration["task"]["task"]["acceptance"][
+            "translation_tolerance_approved"
+        ] = False
         with patch.object(pick_and_place, "Cell", FakeTrialCell):
             completed_record = pick_and_place.execute_trial(
                 sim,
-                configuration,
+                unapproved_configuration,
                 Path("offline-fake-scene.ttt"),
                 identity,
                 4,
@@ -809,6 +1288,50 @@ def test_offline_failure_modes_finalize_and_leave_fake_simulator_stopped():
         assert events.index("reload") < events.index("bind")
         assert events.index("start") < events.index("initialize") < events.index("run")
         assert events.index("run") < events.index("stop")
+        assert sim.state == 0
+
+        destination = configuration["workspace"]["racks"]["destination"]["position"]
+        tube_length = configuration["tube"]["test_tube"]["length"]
+        FakeTrialCell.completion_pose = [
+            destination[0], destination[1], destination[2] + tube_length / 2,
+            0, 0, 0, 1,
+        ]
+        with patch.object(pick_and_place, "Cell", FakeTrialCell):
+            scored_record = pick_and_place.execute_trial(
+                sim,
+                configuration,
+                Path("offline-fake-scene.ttt"),
+                identity,
+                5,
+                results_directory=directory,
+            )
+        assert scored_record["outcome"] == "success"
+        assert scored_record["acceptance"]["reference_frame_approved"] is True
+        assert scored_record["acceptance"]["translation_tolerance_approved"] is True
+        assert (
+            scored_record["measurement"]["reference_frame"]
+            == "world/generated_cylinder_geometric_center_object_origin"
+        )
+        assert scored_record["measurement"]["placement_translation_error_m"] == 0.0
+        assert scored_record["measurement"]["placement_orientation_error_degrees"] == 0.0
+        FakeTrialCell.completion_pose = None
+
+        FakeTrialCell.pose_offset_m = RESET_POSITION_TOLERANCE_M * 2
+        starts_before_reset_failure = sim.starts
+        with patch.object(pick_and_place, "Cell", FakeTrialCell):
+            reset_failure = pick_and_place.execute_trial(
+                sim,
+                configuration,
+                Path("offline-fake-scene.ttt"),
+                identity,
+                6,
+                results_directory=directory,
+            )
+        assert reset_failure["outcome"] == "failed"
+        assert reset_failure["failure_stage"] == "task_start"
+        assert reset_failure["reset_verification"]["verified"] is False
+        assert reset_failure["safety_stop"] is True
+        assert sim.starts == starts_before_reset_failure
         assert sim.state == 0
 
 
@@ -831,6 +1354,8 @@ def test_incomplete_trial_identifiers_block_repeatability_gate():
 
 def test_empty_tool_path_check_keeps_gripper_and_tube_stationary():
     cell = FakeCell()
+    cell.solve = lambda _position, seed=None, enforce_branch=False: np.asarray(seed).copy()
+    cell.settle = lambda _expected: {"position_error_m": 0.0}
     initial_tube_pose = list(cell.tube.pose)
     cell.run_path_check()
     assert cell.task_state.state is TaskState.COMPLETE
@@ -1147,6 +1672,19 @@ def test_configuration_rejects_invalid_or_duplicate_scene_contract_paths():
     config = _configuration_with_patch(
         "scene_contract.yaml", lambda value: value["objects"].update(table="Table"))
     _assert_configuration_rejected(config)
+
+
+def test_configuration_rejects_joint_order_and_candidate_frame_mismatch():
+    config = _configuration_with_patch(
+        "scene_contract.yaml",
+        lambda value: value["objects"]["robot_joint_paths"].reverse(),
+    )
+    _assert_configuration_rejected(config)
+    config = _configuration_with_patch(
+        "scene_contract.yaml",
+        lambda value: value["objects"].update(flange="/UR5/OtherFlange"),
+    )
+    _assert_configuration_rejected(config)
     config = _configuration_with_patch(
         "scene_contract.yaml", lambda value: value["objects"].update(table="/UR5"))
     _assert_configuration_rejected(config)
@@ -1201,8 +1739,9 @@ def test_failed_task_does_not_run_later_stages():
         events.append(label)
         raise RuntimeError("injected home failure")
 
-    cell.move_to = fail_home
     cell.validated_targets = cell.configured_targets()
+    cell.validated_target_joints = {"home": np.zeros(6)}
+    cell.move_to_validated_joint_target = lambda _label: fail_home("home", cell.validated_targets["home"])
     cell.tool_down = np.eye(3)
     try:
         cell.run()
@@ -1428,10 +1967,51 @@ def test_runtime_startup_joint_hold_fails_on_stability_timeout():
     try:
         cell.hold_joints_until_stable()
     except RuntimeError as exc:
-        assert "did not stabilize within 4 steps" in str(exc)
+        assert "drifted from the commanded hold target" in str(exc)
     else:
         raise AssertionError("unstable joints passed startup settling")
-    assert len(steps) == 4
+    assert len(steps) == 1
+
+
+def test_runtime_startup_joint_hold_fails_when_joints_settle_away_from_target():
+    class Joint:
+        def __init__(self):
+            self.joint = self
+            self.position = 0.0
+            self.targetPosition = None
+
+    cell = Cell.__new__(Cell)
+    cell.joints = [Joint() for _ in range(6)]
+    cell.robot_cfg = {"degrees_of_freedom": 6, "audit_comparison_tolerance": 1e-5}
+    cell.task_cfg = {"tcp_settle_max_steps": 8}
+
+    def settle_at_offset():
+        for joint in cell.joints:
+            joint.position = 0.02
+
+    cell.step = settle_at_offset
+    try:
+        cell.hold_joints_until_stable(stage="startup test")
+    except RuntimeError as exc:
+        assert "drifted from the commanded hold target" in str(exc)
+        assert "allowed 1e-05 rad" in str(exc)
+    else:
+        raise AssertionError("stable but displaced joints passed startup hold")
+
+
+def test_target_validation_rejects_invalid_pose_coordinates():
+    cell = FakeCell()
+    previous_home = cell.workspace["targets"]["home"]
+    cell.workspace["targets"]["home"] = [0.0, float("nan"), 1.07]
+    try:
+        cell.validate_targets()
+    except RuntimeError as exc:
+        assert "target 'home'" in str(exc)
+        assert "three finite coordinates" in str(exc)
+    else:
+        raise AssertionError("non-finite target pose was accepted")
+    finally:
+        cell.workspace["targets"]["home"] = previous_home
 
 
 def test_collision_whitelist_allows_only_exact_grasp_contact_pairs():
@@ -1475,13 +2055,38 @@ def test_motion_rejects_joint_limit_and_ik_branch_jump():
     arm = make_arm()
     seed = np.zeros(6)
     arm._solve_from = lambda *args, **kwargs: np.array([1.0, 0, 0, 0, 0, 0])
+    unrestricted = arm.solve(
+        arm.chain(seed)[0], arm.chain(seed)[1], seed, min_z=-10,
+        random_seeds=0, max_branch_jump=None,
+    )
+    assert np.array_equal(unrestricted, [1.0, 0, 0, 0, 0, 0])
     try:
         arm.solve(arm.chain(seed)[0], arm.chain(seed)[1], seed, min_z=-10,
                   random_seeds=0, max_branch_jump=0.5)
     except RuntimeError as exc:
-        assert "IK branch jump exceeds" in str(exc)
+        assert "No continuous IK solution within 0.5 rad per-joint branch limit" in str(exc)
+        assert "seed=" in str(exc) and "candidate=" in str(exc)
     else:
         raise AssertionError("discontinuous IK solution was accepted")
+
+
+def test_ik_solver_selects_a_continuous_candidate_before_nearest_unrestricted_candidate():
+    arm = make_arm()
+    seed = np.zeros(6)
+    candidates = iter((
+        np.array([0.51, 0, 0, 0, 0, 0]),
+        np.array([0.51, 0, 0, 0, 0, 0]),
+        np.array([0.49, 0.49, 0, 0, 0, 0]),
+    ))
+    arm._solve_from = lambda *args, **kwargs: next(candidates)
+
+    selected = arm.solve(
+        arm.chain(seed)[0], arm.chain(seed)[1], seed, min_z=-10,
+        random_seeds=2, max_branch_jump=0.5,
+    )
+
+    assert np.array_equal(selected, [0.49, 0.49, 0, 0, 0, 0])
+    assert np.max(np.abs(selected - seed)) <= 0.5
 
 
 def test_move_to_rejects_ik_branch_jump_from_far_home_seed():
@@ -1657,7 +2262,7 @@ def test_rotation_error_reports_known_orientation_difference():
 def test_target_validation_reports_unreachable_target():
     cell = FakeCell()
 
-    def fail_solve(position, seed=None):
+    def fail_solve(position, seed=None, enforce_branch=False):
         raise RuntimeError("unreachable in offline fixture")
 
     cell.solve = fail_solve
@@ -1667,6 +2272,114 @@ def test_target_validation_reports_unreachable_target():
         assert "home" in str(exc) and "unreachable in offline fixture" in str(exc)
     else:
         raise AssertionError("unreachable configured targets were accepted")
+
+
+def test_target_prevalidation_allows_initial_home_solution_then_checks_continuity():
+    cell = FakeCell()
+    calls = []
+
+    def candidate_solution(position, seed=None, enforce_branch=False):
+        calls.append((np.asarray(seed).copy(), enforce_branch))
+        if enforce_branch:
+            raise RuntimeError("no continuous IK candidate for following target")
+        return np.asarray(seed, float) + np.array([1.0, 0, 0, 0, 0, 0])
+
+    cell.solve = candidate_solution
+    try:
+        cell.validate_targets()
+    except RuntimeError as exc:
+        assert "bounded home move and continuous sampled IK branches thereafter" in str(exc)
+        assert "source_approach: no continuous IK candidate" in str(exc)
+    else:
+        raise AssertionError("prevalidation accepted a discontinuous later target")
+
+    assert len(calls) == 2 * len(cell.task_cfg["candidate_tool_yaws_degrees"])
+    assert all(not calls[index][1] for index in range(0, len(calls), 2))
+    assert all(calls[index][1] for index in range(1, len(calls), 2))
+    assert not hasattr(cell, "validated_target_joints")
+
+
+def test_target_prevalidation_retains_large_home_solution_for_bounded_joint_move():
+    cell = FakeCell()
+    calls = []
+
+    def adjacent_solution(position, seed=None, enforce_branch=False):
+        calls.append((np.asarray(position).copy(), enforce_branch))
+        delta = 1.0 if len(calls) == 1 else 0.01
+        return np.asarray(seed, float) + np.array([delta, 0, 0, 0, 0, 0])
+
+    cell.solve = adjacent_solution
+    validated = cell.validate_targets()
+    branch_limit = cell.task_cfg["maximum_ik_branch_jump"]
+    assert np.max(np.abs(validated["home"] - cell.q)) > branch_limit
+    validation_call_count = len(calls)
+    motion_goals = []
+    cell.move_joints = lambda q_goal, diagnostic_label=None: motion_goals.append(
+        (np.asarray(q_goal).copy(), diagnostic_label)
+    )
+    cell.settle = lambda _position: {"position_error_m": 0.0}
+
+    Cell.move_to_validated_joint_target(cell, "home")
+
+    assert calls[0][1] is False
+    assert all(enforce_branch for _position, enforce_branch in calls[1:])
+    assert np.isclose(np.max(np.abs(validated["home"] - np.zeros(6))), 1.0)
+    assert np.allclose(motion_goals[0][0], validated["home"])
+    assert motion_goals[0][1] == "home validated joint-space path"
+    assert len(calls) == validation_call_count
+
+
+def test_cell_solver_applies_branch_limit_only_to_continuous_ik():
+    class Solver:
+        def __init__(self):
+            self.max_branch_jumps = []
+
+        def solve(self, _position, _rotation, _seed, min_z, max_branch_jump):
+            self.max_branch_jumps.append((min_z, max_branch_jump))
+            return np.zeros(6)
+
+    cell = Cell.__new__(Cell)
+    cell.arm = Solver()
+    cell.q = np.zeros(6)
+    cell.tool_down = np.eye(3)
+    cell.table_z = 0.775
+    cell.task_cfg = {
+        "minimum_table_clearance": 0.05,
+        "maximum_ik_branch_jump": 0.5,
+    }
+
+    cell.solve([0.0, 0.15, 1.07], seed=np.zeros(6), enforce_branch=False)
+    cell.solve([0.0, 0.15, 1.07], seed=np.zeros(6), enforce_branch=True)
+
+    assert [limit for _min_z, limit in cell.arm.max_branch_jumps] == [None, 0.5]
+    assert all(
+        np.isclose(min_z, 0.825) for min_z, _limit in cell.arm.max_branch_jumps
+    )
+
+
+def test_cartesian_path_sampling_allows_large_total_move_with_small_branch_steps():
+    cell = FakeCell()
+    calls = []
+    sample_count = 10
+    per_sample = 0.06
+
+    def sampled_solution(position, seed=None, enforce_branch=False):
+        calls.append((np.asarray(position).copy(), enforce_branch))
+        assert enforce_branch
+        return np.asarray(seed, float) + np.array([per_sample, 0, 0, 0, 0, 0])
+
+    cell.solve = sampled_solution
+    solutions = cell.solve_cartesian_path(
+        np.zeros(3), np.array([0.1, 0, 0]), seed=np.zeros(6),
+        spacing=0.01, label="focused continuity test",
+    )
+
+    assert len(solutions) == sample_count
+    assert len(calls) == sample_count
+    assert np.isclose(solutions[-1][0], sample_count * per_sample)
+    assert solutions[-1][0] > cell.task_cfg["maximum_ik_branch_jump"]
+    deltas = np.diff(np.vstack([np.zeros(6), solutions]), axis=0)
+    assert np.max(np.abs(deltas)) <= cell.task_cfg["maximum_ik_branch_jump"]
 
 
 def test_cleanup_stops_simulation_after_partial_start():
@@ -1837,9 +2550,14 @@ def test_main_cleans_up_after_external_simulation_stop():
             self.robot_cfg = config["robot"]["robot"]
             self.tube_cfg = config["tube"]["test_tube"]
             self.dest = np.asarray(config["workspace"]["racks"]["destination"]["position"], float)
-            self.tube = Fake([0.1, 0.2, 0.3, 0, 0, 0, 1])
+            source = config["workspace"]["racks"]["source"]["position"]
+            tube_length = self.tube_cfg["length"]
+            self.tube = Fake([
+                source[0], source[1], source[2] + tube_length / 2, 0, 0, 0, 1,
+            ])
             self.collision_observations = []
             self.current_task_stage = "task_setup"
+            self.task_state = TaskStateMachine()
 
         def bind(self):
             pass
@@ -1862,6 +2580,12 @@ def test_main_cleans_up_after_external_simulation_stop():
         def report_robot_binding(self):
             pass
 
+        def validate_startup_control_configuration(self):
+            pass
+
+        def initialize_runtime_motion(self):
+            pass
+
         def command(self, joints):
             pass
 
@@ -1876,26 +2600,29 @@ def test_main_cleans_up_after_external_simulation_stop():
             with patch.object(pick_and_place, "Cell", StoppingCell):
                 with patch.object(
                     pick_and_place, "TrialRecorder",
-                    side_effect=lambda record: TrialRecorder(record, directory),
+                    side_effect=lambda record, *_args: TrialRecorder(record, directory),
                 ):
                     try:
                         with redirect_stdout(output):
                             with redirect_stderr(error_output):
-                                pick_and_place.main([])
+                                exit_code = pick_and_place.main([])
                     except RuntimeError as exc:
-                        assert "stopped during task execution" in str(exc)
-                    else:
-                        raise AssertionError("main swallowed the external-stop failure")
+                        raise AssertionError(f"main raised instead of reporting trial failure: {exc}")
 
         records = list(Path(directory).glob("trial-*.json"))
         assert len(records) == 1
         failed_trial = json.loads(records[0].read_text(encoding="utf-8"))
         assert failed_trial["outcome"] == "failed"
-        assert failed_trial["failure_stage"] == "task_start"
+        assert failed_trial["failure_stage"] == "task_run"
         assert "stopped during task execution" in failed_trial["failure_message"]
+        assert failed_trial["safety_stop"] is True
         assert failed_trial["identifiers"]["scene"]
-        assert failed_trial["measurement"]["final_tube_pose_xyzw"] == [0.1, 0.2, 0.3, 0, 0, 0, 1]
+        assert np.allclose(
+            failed_trial["measurement"]["final_tube_pose_xyzw"],
+            [-0.2, 0.15, 0.825, 0, 0, 0, 1],
+        )
 
+    assert exit_code == 1
     assert simulation.state == 0
     assert simulation.stop_calls == 0
     assert len(clients) == 1 and clients[0].cleaned
@@ -1905,9 +2632,11 @@ def test_main_cleans_up_after_external_simulation_stop():
     assert "[cleanup] ZMQRemoteAPI.cleanup returned" in report
     assert "Scene: LabForge" in report
     assert "Required scene paths resolved:" in report
-    assert "[cleanup] simulation already stopped" in report
+    assert "[cleanup] simulation was not started by this run" in report
     assert "[cleanup] ZMQRemoteAPI.cleanup returned" in report
-    assert "[runtime-failure] full Python traceback" in error_output.getvalue()
+    assert "failure_stage=task_run" in report
+    assert "CoppeliaSim stopped during task execution." in report
+    assert not error_output.getvalue()
 
 
 def test_home_only_mode_starts_moves_home_and_stops_without_running_task():
@@ -1972,17 +2701,21 @@ def test_home_only_mode_starts_moves_home_and_stops_without_running_task():
         def report_robot_binding(self):
             events.append("report-robot-binding")
 
+        def validate_startup_control_configuration(self):
+            events.append("validate-control")
+
         def initialize_runtime_motion(self):
             events.append("initialize-runtime-motion")
-
-        def disable_script(self, path):
-            events.append("disable-script")
 
         def command(self, joints):
             events.append("hold-current")
 
         def move_to(self, label, position):
             events.append(("move", label, np.asarray(position).tolist()))
+            return {"position_error_m": 0.0002, "orientation_error_degrees": 0.1}
+
+        def move_to_validated_joint_target(self, label):
+            events.append(("validated-joint-move", label))
             return {"position_error_m": 0.0002, "orientation_error_degrees": 0.1}
 
     with patch.dict(sys.modules, {"sim": sim, "sim.zmqremoteapi": remote_module}):
@@ -1992,10 +2725,11 @@ def test_home_only_mode_starts_moves_home_and_stops_without_running_task():
     assert result == 0
     assert events.index("initialize-runtime-motion") < next(
         i for i, event in enumerate(events)
-        if isinstance(event, tuple) and event[0] == "move"
+        if isinstance(event, tuple) and event[0] == "validated-joint-move"
     )
-    assert [event for event in events if isinstance(event, tuple) and event[0] == "move"] == [
-        ("move", "guarded home-only check", [0.0, 0.0, 1.0]),
+    assert [event for event in events if isinstance(event, tuple)
+            and event[0] == "validated-joint-move"] == [
+        ("validated-joint-move", "home"),
     ]
     assert events.count("start") == 1 and events.count("stop") == 1
     assert "cleanup" in events
@@ -2083,6 +2817,176 @@ def run_tests():
     for test in tests:
         test()
         print(f"PASS {test.__name__}")
+
+
+def test_finger_tube_contact_is_expected_during_release_but_not_retreat():
+    from types import SimpleNamespace
+    from src.pick_and_place import Cell, TaskState
+    fake = SimpleNamespace(
+        objects={"test_tube": "/TestTube", "gripper_root": "/RG2"},
+        task_state=SimpleNamespace(state=TaskState.RELEASE),
+        expected_contact_pairs={frozenset((1, 2))},
+    )
+    args = ("/RG2", "/TestTube", [1, 2])
+    assert Cell.is_expected_grasp_contact(fake, *args)
+    fake.task_state.state = TaskState.RETREAT
+    assert not Cell.is_expected_grasp_contact(fake, *args)
+
+
+def _fake_joint_control_object(values, info_names=None):
+    if info_names is None:
+        info_names = set(values)
+    infos = {
+        name: {"flags": {"readable": True, "writable": name in {
+            "mode", "dynamics.ctrlMode", "targetPosition", "dynamics.targetForce",
+        }}}
+        for name in info_names
+    }
+
+    class JointObject:
+        handle = 24
+
+        def getProperties(self, options):
+            assert options == {"skipLarge": True}
+            return dict(values)
+
+        def getPropertiesInfos(self, options):
+            assert options == {"noError": True}
+            return dict(infos)
+
+    return JointObject()
+
+
+def test_joint_control_diagnostics_preserve_unavailable_as_unavailable():
+    values = {
+        "mode": 5,
+        "dynamics.ctrlMode": 8,
+        "targetPosition": 0.25,
+        "targetVelocity": 0.0,
+        "dynamics.targetForce": 200.0,
+        "joint.position": 0.24,
+        "velocity": 0.01,
+        "dynamics.force": 12.0,
+        "dynamics.averageForce": 11.0,
+    }
+    joint = _fake_joint_control_object(values)
+    row = collect_joint_control_diagnostics(["/UR5/joint"], [joint])[0]
+
+    assert row["path"] == "/UR5/joint"
+    assert row["handle"] == 24
+    assert row["mode"]["value"] == 5
+    assert row["dynamics_ctrl_mode"]["value"] == 8
+    assert row["target_position"]["value"] == 0.25
+    assert row["measured_position"]["value"] == 0.24
+    assert row["measured_velocity"]["value"] == 0.01
+    assert row["target_force_or_torque"]["value"] == 200.0
+    for name in ("motorEnabled", "controlLoop", "maxForceOrTorque", "targetTorque"):
+        record = row["properties"][name]
+        assert record["available"] is False
+        assert record["readable"] is None
+        assert record["value"] == "unavailable"
+
+    assert validate_joint_control_diagnostics(
+        [row], dynamic_mode=5, position_mode=8
+    ) == []
+
+
+def test_joint_control_preflight_names_unverifiable_required_property():
+    values = {
+        "mode": 5,
+        "dynamics.ctrlMode": 8,
+        "targetPosition": 0.0,
+        "joint.position": 0.0,
+        "velocity": 0.0,
+    }
+    joint = _fake_joint_control_object(values)
+    row = collect_joint_control_diagnostics(["/UR5/joint"], [joint])[0]
+
+    errors = validate_joint_control_diagnostics(
+        [row], dynamic_mode=5, position_mode=8
+    )
+    assert any("dynamics.targetForce is unavailable" in error for error in errors)
+    assert any("targetForce" in error for error in errors)
+
+
+def test_joint_control_preflight_rejects_wrong_mode_and_zero_force():
+    values = {
+        "mode": 0,
+        "dynamics.ctrlMode": 8,
+        "targetPosition": 0.0,
+        "dynamics.targetForce": 0.0,
+        "joint.position": 0.0,
+        "velocity": 0.0,
+    }
+    joint = _fake_joint_control_object(values)
+    row = collect_joint_control_diagnostics(["/UR5/joint"], [joint])[0]
+
+    errors = validate_joint_control_diagnostics(
+        [row], dynamic_mode=5, position_mode=8
+    )
+    assert any("joint mode must be dynamic" in error for error in errors)
+    assert any("dynamics.targetForce must be finite and positive" in error for error in errors)
+
+
+def test_ur5_script_preflight_does_not_change_enabled_state():
+    class ScriptObject:
+        def __init__(self, enabled):
+            self.enabled = enabled
+
+        def getProperties(self, options):
+            assert options == {"skipLarge": True}
+            return {"enabled": self.enabled}
+
+    enabled_script = ScriptObject(True)
+    errors = validate_robot_script_quiescent("/UR5/Script", enabled_script)
+    assert errors and "source/role is not present" in errors[0]
+    assert enabled_script.enabled is True
+    assert validate_robot_script_quiescent("/UR5/Script", ScriptObject(False)) == []
+
+
+def test_robot_model_resolver_prefers_separate_project_copy():
+    root = Path("E:/LabForge-test-root")
+    result = resolve_robot_model_path(
+        {
+            "project_relative_path": "simulation/models/robots/UR5_LabForge.ttm",
+            "install_root_env": "COPPELIASIM_ROOT",
+            "default_install_root": "C:/CoppeliaSim",
+            "relative_path": "models/robots/non-mobile/UR5.ttm",
+        },
+        project_root=root,
+        environ={"COPPELIASIM_ROOT": "C:/Installed-Simulator"},
+    )
+    assert result == (root / "simulation/models/robots/UR5_LabForge.ttm").resolve()
+
+
+def test_robot_model_resolver_rejects_project_path_escape():
+    try:
+        resolve_robot_model_path(
+            {
+                "project_relative_path": "../outside/UR5.ttm",
+                "install_root_env": "COPPELIASIM_ROOT",
+                "default_install_root": "C:/CoppeliaSim",
+                "relative_path": "models/robots/non-mobile/UR5.ttm",
+            },
+            project_root=Path("E:/LabForge-test-root"),
+            environ={},
+        )
+    except ValueError as exc:
+        assert "stay inside" in str(exc)
+    else:
+        raise AssertionError("project model path escape was accepted")
+
+
+def test_robot_model_path_validation_rejects_missing_or_stale_asset():
+    with tempfile.TemporaryDirectory() as directory:
+        stale_path = Path(directory) / "simulation/models/robots/UR5_LabForge.ttm"
+        try:
+            require_model_file(stale_path)
+        except RuntimeError as exc:
+            assert "Model not found" in str(exc)
+            assert str(stale_path.resolve()) in str(exc)
+        else:
+            raise AssertionError("missing configured project model path was accepted")
 
 
 if __name__ == "__main__":

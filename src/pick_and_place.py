@@ -17,6 +17,7 @@ import re
 import sys
 import time
 import traceback
+import uuid
 from pathlib import Path
 from typing import Sequence
 
@@ -26,8 +27,16 @@ from dotenv import load_dotenv
 from .kinematics import Arm, quat_to_matrix, rotation_error_degrees
 from .configuration import ROOT, load_configuration
 from .robot_validation import validate_joint_snapshot
+from .robot_control import (
+    collect_joint_control_diagnostics,
+    resolve_robot_model_path,
+    require_model_file,
+    validate_joint_control_diagnostics,
+    validate_robot_script_quiescent,
+)
 from .task_controller.state_machine import TaskState, TaskStateMachine
 from .task_controller.contact_grasp import (
+    ContactGraspError,
     GRASP_ORIENTATION_TOLERANCE_DEGREES,
     read_contact_evidence,
     verify_contact_grasp,
@@ -35,12 +44,18 @@ from .task_controller.contact_grasp import (
     verify_released,
 )
 from .trial_results import (
+    RESET_ORIENTATION_TOLERANCE_DEGREES,
+    RESET_POSITION_TOLERANCE_M,
     TrialRecorder,
     aggregate_trials,
     new_trial_record,
+    orientation_error_degrees,
     record_tube_measurement,
     sha256_file,
     sha256_paths,
+    strictly_under_tolerance,
+    translation_error_m,
+    verify_reset_start_pose,
 )
 
 DEFAULT_CONFIG = load_configuration()
@@ -360,10 +375,6 @@ class Cell:
         shape.setPose([*pos, 0.0, 0.0, 0.0, 1.0])
         return shape
 
-    def disable_script(self, path):
-        holder = self.scene.getObject(path)
-        self.sim.Object(holder.script.handle).setBoolProperty("enabled", False)
-
     def build(self):
         existing = [
             path for path in self.build_object_paths
@@ -375,68 +386,19 @@ class Cell:
             )
 
         model_config = self.models["robot"]
-        install = Path(os.getenv(model_config["install_root_env"])
-                       or model_config["default_install_root"])
-        ur5_file = install / model_config["relative_path"]
+        ur5_file = resolve_robot_model_path(
+            model_config, project_root=ROOT, environ=os.environ
+        )
         gripper_file = ROOT / self.models["gripper"]["project_relative_path"]
         for file in (ur5_file, gripper_file):
-            if not file.is_file():
-                raise RuntimeError(f"Model not found: {file}")
+            require_model_file(file)
 
         base = self.workspace["robot"]["base_position"]
         ur5, _ = self.scene.loadModel(str(ur5_file))
         self.ur5 = ur5
         ur5.setPose([*base, *floats(ur5.getPose())[3:]])
-        self.disable_script(self.objects["robot_script"])  # avoid conflicting demo control
-
         self.joint_paths = list(self.objects["robot_joint_paths"])
         self.joints = [self.scene.getObject(p) for p in self.joint_paths]
-        
-        # PART A: Configure joints for motor control using Lua child scripts
-        # ZMQ Remote API v2 does not expose sim.setJointMode or sim.setObjectInt32Param
-        # Solution: Attach a minimal Lua child script to each joint that configures motors at sim start
-        print("[scene-build] === CONFIGURING JOINT MOTORS VIA LUA SCRIPTS ===")
-        
-        # Lua script that configures the joint for position-controlled dynamic holding
-        motor_config_script = """function sysCall_init()
-    -- Get the joint handle this script is attached to
-    jointHandle = sim.getObject('.')
-    
-    -- Configure joint for dynamic position control
-    sim.setJointMode(jointHandle, sim.jointmode_dynamic, 0)
-    
-    -- Enable motor and control loop
-    sim.setObjectInt32Param(jointHandle, sim.jointintparam_motor_enabled, 1)
-    sim.setObjectInt32Param(jointHandle, sim.jointintparam_ctrl_enabled, 1)
-    
-    -- Set maximum force/torque (100 N or Nm - reasonable for UR5)
-    sim.setObjectFloatParam(jointHandle, sim.jointfloatparam_max_force, 100.0)
-    
-    -- Set dynamics control mode to position control
-    sim.setJointDynCtrlMode(jointHandle, sim.jointdynctrl_position)
-end
-
-function sysCall_actuation()
-    -- Position control is automatic once configured
-end
-"""
-        
-        for idx, joint in enumerate(self.joints):
-            handle = int(joint.handle)
-            script_name = f"UR5_Joint{idx}_MotorConfig"
-            try:
-                # Create a child script attached to this joint
-                script_handle = self.sim.addScript(self.sim.scripttype_childscript)
-                self.sim.setObjectParent(script_handle, handle, True)
-                self.sim.setObjectAlias(script_handle, script_name)
-                self.sim.setScriptText(script_handle, motor_config_script)
-                print(f"[scene-build] joint{idx} handle={handle}: Lua motor config script attached")
-            except Exception as e:
-                print(f"[scene-build] joint{idx} handle={handle}: Lua script attach FAILED: {e}")
-                raise RuntimeError(f"Cannot configure motors for joint {idx}: {e}") from e
-        
-        print("[scene-build] === MOTOR CONFIGURATION COMPLETE ===")
-        
         rg2, _ = self.scene.loadModel(str(gripper_file))
         self.gripper = rg2
         self.jaw = self.scene.getObject(self.objects["gripper_jaw"])
@@ -462,39 +424,8 @@ end
                   self.geometry_cfg["table_height"],
                   [base[0], base[1], self.table_z + self.geometry_cfg["table_z_offset_from_robot_base"]])
         
-        # Measure link3/table clearance with different joint configs
-        startup_configs = [
-            ("Zero joints", [0, 0, 0, 0, 0, 0]),
-            ("Joint2: -30deg", [0, np.radians(-30), 0, 0, 0, 0]),
-            ("Joint2: -45deg", [0, np.radians(-45), 0, 0, 0, 0]),
-            ("Joint2: -60deg", [0, np.radians(-60), 0, 0, 0, 0]),
-            ("Joint2: -90deg", [0, np.radians(-90), 0, 0, 0, 0]),
-        ]
-        
-        link3 = self.scene.getObject('/UR5/joint/link/joint/link/link3_visible')
-        table = self.scene.getObject('/Table')
-        
-        print("[geometry-measurement] Base Z={:.3f}m, measuring link3/table clearance:".format(base[2]))
-        for config_name, angles in startup_configs:
-            for joint, angle in zip(self.joints, angles):
-                joint.joint.position = angle
-            
-            link3_bbox = floats(link3.model.bbSize)
-            link3_pose = floats(link3.getPose())
-            link3_min_z = link3_pose[2] - link3_bbox[2] / 2
-            
-            table_bbox = floats(table.model.bbSize)
-            table_pose = floats(table.getPose())
-            table_max_z = table_pose[2] + table_bbox[2] / 2
-            
-            clearance_mm = (link3_min_z - table_max_z) * 1000
-            safe_marker = "SAFE" if clearance_mm >= 10.0 else "FAIL"
-            print(f"[geometry-measurement] [{safe_marker}] {config_name:20s}: link3_min_z={link3_min_z:.6f}m, table_max_z={table_max_z:.6f}m, clearance={clearance_mm:6.1f}mm")
-        
-        # Set to zero joints for now (will be replaced with safe config after measurements)
         for joint in self.joints:
             joint.joint.position = 0.0
-        
         racks = self.workspace["racks"]
         self.source = np.array(racks["source"]["position"], float)
         self.dest = np.array(racks["destination"]["position"], float)
@@ -653,6 +584,52 @@ end
             )
         if not any(visible_shapes):
             raise RuntimeError("No audited UR5 link shape is visible in the loaded scene")
+        self.report_joint_control_diagnostics()
+
+    def report_joint_control_diagnostics(self):
+        rows = collect_joint_control_diagnostics(self.joint_paths, self.joints)
+        for row in rows:
+            self._runtime_log(
+                "UR5 joint control properties: "
+                + json.dumps(row, sort_keys=True, default=str, separators=(",", ":"))
+            )
+        return rows
+
+    def validate_startup_control_configuration(self):
+        rows = collect_joint_control_diagnostics(self.joint_paths, self.joints)
+        joint_mode = getattr(getattr(self.sim, "jointMode", None), "dynamic", None)
+        position_mode = getattr(
+            getattr(self.sim, "jointDynamicsCtrlMode", None), "position", None
+        )
+        errors = []
+        if joint_mode is None:
+            errors.append("CoppeliaSim API-2 dynamic joint mode enum is unavailable.")
+        if position_mode is None:
+            errors.append("CoppeliaSim API-2 position dynamics-control enum is unavailable.")
+        if joint_mode is not None and position_mode is not None:
+            errors.extend(validate_joint_control_diagnostics(
+                rows, dynamic_mode=joint_mode, position_mode=position_mode
+            ))
+
+        script_path = self.objects["robot_script"]
+        try:
+            script_object = self.scene.getObject(script_path)
+            linked_script = self.sim.Object(int(script_object.script.handle))
+            errors.extend(validate_robot_script_quiescent(script_path, linked_script))
+        except Exception as exc:
+            errors.append(
+                f"{script_path}: cannot inspect the attached script through API-2 "
+                f"({type(exc).__name__}: {exc}); inspect the model script in CoppeliaSim GUI."
+            )
+        if errors:
+            raise RuntimeError(
+                "UR5 startup control preflight failed:\n- " + "\n- ".join(errors)
+            )
+        self._runtime_log(
+            "UR5 startup control configuration is readable and writable through API-2; "
+            "this does not establish dynamic hold performance."
+        )
+        return rows
 
     def measured_joint_positions(self):
         positions = np.asarray(
@@ -714,6 +691,13 @@ end
             print(f"[joint-hold:{stage}] step {step}: measured rad: {current.tolist()}")
             print(f"[joint-hold:{stage}] step {step}: drift from target rad: {drift.tolist()}")
             print(f"[joint-hold:{stage}] step {step}: max_drift: {max_drift:.9f} rad ({np.degrees(max_drift):.6f} deg)")
+
+            if max_drift > tolerance:
+                raise RuntimeError(
+                    f"Robot joints drifted from the commanded hold target during {stage} "
+                    f"at step {step}; maximum drift was {max_drift:.9g} rad "
+                    f"(allowed {tolerance:.9g} rad)."
+                )
             
             max_change = float(np.max(np.abs(current - previous)))
             if max_change <= tolerance:
@@ -970,21 +954,41 @@ end
         evidence = read_contact_evidence(
             self.tube, self.gripper, self.left_finger, self.right_finger
         )
-        self.grasp_observations.append({
+        observation = {
             "step": self.step_index,
+            "task_state": self.task_state.state.value,
             "tube_dynamic": evidence.tube_dynamic,
             "tube_respondable": evidence.tube_respondable,
             "tube_parent_handle": evidence.tube_parent_handle,
             "left_contact": evidence.left_contact,
             "right_contact": evidence.right_contact,
-        })
+            "finger_surfaces_ready": evidence.finger_surfaces_ready,
+            "tube_pose_world_xyzw": floats(self.tube.getPose()).tolist(),
+        }
+        self.grasp_observations.append(observation)
+        trial_recorder = getattr(self, "trial_recorder", None)
+        if trial_recorder is not None:
+            trial_recorder.record_contact_observation(observation)
+        print("[contact-evidence] " + json.dumps(observation, sort_keys=True, separators=(",", ":")))
         return evidence
 
     def verify_grasp(self):
-        verified = verify_contact_grasp(self.grasp_evidence())
+        try:
+            verified = verify_contact_grasp(self.grasp_evidence())
+        except ContactGraspError as exc:
+            observation = self.grasp_observations[-1]
+            observation["verification_error"] = str(exc)
+            print(
+                "[contact-evidence-detail] "
+                + json.dumps(observation, sort_keys=True, separators=(",", ":"))
+            )
+            raise
         if self.task_state.state is TaskState.GRASP:
             if self.grasp_reference_relative_pose is None:
                 self.capture_grasp_reference_pose()
+            self.grasp_observations[-1]["tube_pose_tcp_xyzw"] = (
+                self.grasp_reference_relative_pose.tolist()
+            )
         elif self.task_state.state in {
             TaskState.LIFT, TaskState.DESTINATION_APPROACH, TaskState.LOWER,
         }:
@@ -992,13 +996,28 @@ end
                 raise ContactGraspError(
                     "Grasp relative-pose reference was not captured during GRASP"
                 )
-            drift = verify_grasp_pose(
-                self.grasp_reference_relative_pose,
-                self.tube_pose_in_tcp_frame(),
-                tolerance_mm=3.0,
-                orientation_tolerance_degrees=GRASP_ORIENTATION_TOLERANCE_DEGREES,
-            )
-            self.grasp_observations[-1].update(drift)
+            current_relative_pose = self.tube_pose_in_tcp_frame()
+            observation = self.grasp_observations[-1]
+            observation["tube_pose_tcp_xyzw"] = current_relative_pose.tolist()
+            try:
+                drift = verify_grasp_pose(
+                    self.grasp_reference_relative_pose,
+                    current_relative_pose,
+                    tolerance_mm=3.0,
+                    orientation_tolerance_degrees=GRASP_ORIENTATION_TOLERANCE_DEGREES,
+                )
+            except ContactGraspError as exc:
+                observation["verification_error"] = str(exc)
+                print(
+                    "[contact-evidence-detail] "
+                    + json.dumps(observation, sort_keys=True, separators=(",", ":"))
+                )
+                raise
+            observation.update(drift)
+        print(
+            "[contact-evidence-detail] "
+            + json.dumps(self.grasp_observations[-1], sort_keys=True, separators=(",", ":"))
+        )
         return verified
 
     def tube_pose_in_tcp_frame(self):
@@ -1020,7 +1039,57 @@ end
         return self.grasp_reference_relative_pose
 
     def verify_release(self):
-        return verify_released(self.grasp_evidence())
+        """Require contact loss and a stable tube pose within the configured destination gate."""
+        expected_position = np.asarray(self.dest, dtype=float) + np.array(
+            [0.0, 0.0, float(self.tube_cfg["length"]) / 2.0]
+        )
+        placement_tolerance = float(self.task_cfg["placement_check_tolerance"])
+        stable_reference = None
+        stable_samples = 0
+        last_position_error = float("inf")
+        for _ in range(self.task_cfg["tcp_settle_max_steps"]):
+            evidence = verify_released(self.grasp_evidence())
+            pose = np.asarray(self.grasp_observations[-1]["tube_pose_world_xyzw"], dtype=float)
+            last_position_error = float(np.linalg.norm(pose[:3] - expected_position))
+            observation = self.grasp_observations[-1]
+            observation["destination_position_error_m"] = last_position_error
+            if strictly_under_tolerance(last_position_error, placement_tolerance):
+                if stable_reference is None:
+                    stable_reference = pose.copy()
+                    stable_samples = 1
+                else:
+                    drift = verify_grasp_pose(
+                        stable_reference, pose, tolerance_mm=3.0,
+                        orientation_tolerance_degrees=GRASP_ORIENTATION_TOLERANCE_DEGREES,
+                    )
+                    observation.update({
+                        "released_translation_drift_mm": drift["translation_drift_mm"],
+                        "released_rotation_drift_degrees": drift["rotation_drift_degrees"],
+                    })
+                    stable_samples += 1
+                observation["release_stable_samples"] = stable_samples
+                if stable_samples >= 3:
+                    print(
+                        "[release-evidence] PASS: bilateral contact lost; tube stable at "
+                        f"destination (position_error_m={last_position_error:.9g}, "
+                        f"samples={stable_samples})"
+                    )
+                    return evidence
+            else:
+                stable_reference = None
+                stable_samples = 0
+                observation["release_stable_samples"] = 0
+            print(
+                "[release-sample] "
+                + json.dumps(observation, sort_keys=True, separators=(",", ":"))
+            )
+            self.step()
+        raise ContactGraspError(
+            "Released tube did not remain stable at the configured destination within "
+            f"{self.task_cfg['tcp_settle_max_steps']} steps; last position error was "
+            f"{last_position_error:.9g} m (configured tolerance "
+            f"{placement_tolerance:.9g} m)."
+        )
 
     def close_until_contact(self):
         """Close through the embedded RG2 script and stop the close sequence on bilateral contact."""
@@ -1033,6 +1102,15 @@ end
                 verified = verify_contact_grasp(evidence)
                 if self.grasp_reference_relative_pose is None:
                     self.capture_grasp_reference_pose()
+                self.grasp_observations[-1]["tube_pose_tcp_xyzw"] = (
+                    self.grasp_reference_relative_pose.tolist()
+                )
+                print(
+                    "[contact-evidence-detail] "
+                    + json.dumps(
+                        self.grasp_observations[-1], sort_keys=True, separators=(",", ":")
+                    )
+                )
                 print("Bilateral dynamic tube contact detected; RG2 script remains sole joint writer")
                 return verified
         raise RuntimeError("RG2 closed to its configured step limit without bilateral tube contact")
@@ -1040,6 +1118,15 @@ end
     # ---------- motion ----------
     def step(self):
         position = float(self.jaw.joint.position)
+        signal_value = 1 if position < self.jaw_target else 0
+        if signal_value != getattr(self, "_last_rg2_signal_value", None):
+            action = "open" if signal_value else "close"
+            print(
+                f"[rg2-signal] name={self.task_cfg['jaw_open_signal']} "
+                f"value={signal_value} action={action} "
+                f"jaw_position_m={position:.6f} target_m={self.jaw_target:.6f}"
+            )
+            self._last_rg2_signal_value = signal_value
         # The RG2 child script is the only joint writer; this signal selects open or close.
         diagnostics = (
             getattr(self, "verbose_motion", False)
@@ -1051,7 +1138,7 @@ end
         try:
             self.scene._call(
                 self.scene.handle, "setIntProperty", self.task_cfg["jaw_open_signal"],
-                1 if position < self.jaw_target else 0,
+                signal_value,
             )
         except BaseException as exc:
             if diagnostics:
@@ -1273,7 +1360,7 @@ end
     def is_expected_grasp_contact(self, moving_path, obstacle_path, handles):
         grasp_contact_states = {
             TaskState.GRASP, TaskState.LIFT, TaskState.DESTINATION_APPROACH,
-            TaskState.LOWER,
+            TaskState.LOWER, TaskState.RELEASE,
         }
         return (
             obstacle_path == self.objects.get("test_tube")
@@ -1526,15 +1613,43 @@ end
             self._verbose_move_context = None
 
     def move_line(self, label, start, end, spacing=None):
-        spacing = self.task_cfg["cartesian_spacing"] if spacing is None else spacing
+        solutions = self.solve_cartesian_path(
+            start, end, seed=self.q, spacing=spacing, label=label
+        )
         print(f"-> {label}")
-        count = max(1, int(np.ceil(np.linalg.norm(end - start) / spacing)))
-        for i in range(1, count + 1):
-            q = self.solve(start + (end - start) * i / count, enforce_branch=True)
-            if np.abs(q - self.q).max() > self.task_cfg["maximum_ik_branch_jump"]:
-                raise RuntimeError(f"IK branch jump during {label}")
+        for q in solutions:
             self.follow(q)
         self.settle(end)
+
+    def solve_cartesian_path(self, start, end, seed=None, spacing=None, label="path"):
+        """Prevalidate a sampled Cartesian segment on one continuous IK branch."""
+        spacing = self.task_cfg["cartesian_spacing"] if spacing is None else spacing
+        start = np.asarray(start, dtype=float)
+        end = np.asarray(end, dtype=float)
+        if (start.shape != (3,) or end.shape != (3,)
+                or not np.isfinite(start).all() or not np.isfinite(end).all()):
+            raise RuntimeError(f"Cartesian {label} endpoints must be three finite coordinates")
+        if not np.isfinite(spacing) or spacing <= 0:
+            raise RuntimeError("Cartesian path spacing must be finite and positive")
+        q = np.asarray(self.q if seed is None else seed, dtype=float).copy()
+        if q.shape != (self.robot_cfg["degrees_of_freedom"],) or not np.isfinite(q).all():
+            raise RuntimeError(f"Cartesian {label} seed must contain finite values for every joint")
+        count = max(1, int(np.ceil(np.linalg.norm(end - start) / spacing)))
+        solutions = []
+        for i in range(1, count + 1):
+            point = start + (end - start) * i / count
+            candidate = np.asarray(self.solve(point, seed=q, enforce_branch=True), dtype=float)
+            if candidate.shape != q.shape or not np.isfinite(candidate).all():
+                raise RuntimeError(f"IK returned an invalid joint sample during {label}")
+            max_delta = float(np.max(np.abs(candidate - q)))
+            if max_delta > self.task_cfg["maximum_ik_branch_jump"]:
+                raise RuntimeError(
+                    f"IK branch jump during {label}: {max_delta:.6g} rad exceeds "
+                    f"{self.task_cfg['maximum_ik_branch_jump']:g} rad"
+                )
+            q = candidate
+            solutions.append(q.copy())
+        return solutions
 
     def follow(self, q_goal, seconds=None):
         seconds = self.task_cfg["cartesian_step_time"] if seconds is None else seconds
@@ -1581,31 +1696,69 @@ end
 
     def validate_targets(self):
         targets = self.configured_targets()
+        for label, point in targets.items():
+            point = np.asarray(point, dtype=float)
+            if point.shape != (3,) or not np.isfinite(point).all():
+                raise RuntimeError(
+                    f"Configured target {label!r} must contain three finite coordinates "
+                    "in the configured world frame."
+                )
         failure_details = []
+        home = targets["home"]
+        route = (
+            ("source_approach", home, "source_approach"),
+            ("source_grasp", "source_approach", "source_grasp"),
+            ("source_approach_retreat", "source_grasp", "source_approach"),
+            ("destination_approach", "source_approach", "destination_approach"),
+            ("destination_place", "destination_approach", "destination_place"),
+            ("destination_retreat", "destination_place", "destination_approach"),
+            ("return_home", "destination_approach", "home"),
+        )
         for yaw in np.radians(self.task_cfg["candidate_tool_yaws_degrees"]):
             c, s = np.cos(yaw), np.sin(yaw)
             self.tool_down = np.array([[c, s, 0], [s, -c, 0], [0, 0, -1]])
             seed = self.q.copy()
-            target_joints = {}
-            for label, point in targets.items():
-                try:
-                    # Fixed-pose moves use bounded joint-space interpolation; branch
-                    # continuity is enforced on the sampled Cartesian segments.
-                    seed = self.solve(point, seed)
-                    target_joints[label] = seed
-                except RuntimeError as exc:
-                    failure_details.append(f"yaw {np.degrees(yaw):g} deg, {label}: {exc}")
-                    break
-            else:
+            stage_label = "home"
+            try:
+                # Reset-to-home is a bounded joint-space move. All task segments
+                # after home are sampled at the runtime Cartesian spacing and must
+                # stay on the same IK branch at every sample.
+                seed = self.solve(home, seed, enforce_branch=False)
+                target_joints = {"home": seed.copy()}
+                for label, start_key, end_key in route:
+                    stage_label = label
+                    start = targets[start_key] if isinstance(start_key, str) else start_key
+                    end = targets[end_key]
+                    samples = self.solve_cartesian_path(
+                        start, end, seed=seed, label=label
+                    )
+                    seed = samples[-1]
+                    if end_key not in target_joints:
+                        target_joints[end_key] = seed.copy()
                 self.validated_targets = targets
                 self.validated_target_joints = target_joints
                 self.validated_tool_yaw_degrees = float(np.degrees(yaw))
                 return target_joints
+            except RuntimeError as exc:
+                failure_details.append(f"yaw {np.degrees(yaw):g} deg, {stage_label}: {exc}")
         details = "; ".join(failure_details)
         raise RuntimeError(
-            "Configured home/source/destination targets are unreachable for all candidate tool "
-            f"orientations. Failures: {details}"
+            "Configured home/source/destination paths could not be validated for a bounded "
+            f"home move and continuous sampled IK branches thereafter. Failures: {details}"
         )
+
+    def move_to_validated_joint_target(self, label):
+        """Execute a prevalidated target using bounded joint-space interpolation."""
+        if label not in getattr(self, "validated_target_joints", {}):
+            raise RuntimeError(f"No prevalidated joint-space solution exists for {label!r}.")
+        if label not in getattr(self, "validated_targets", {}):
+            raise RuntimeError(f"No prevalidated Cartesian target exists for {label!r}.")
+        print(f"-> {label} (prevalidated joint-space path)")
+        self.move_joints(
+            self.validated_target_joints[label],
+            diagnostic_label=f"{label} validated joint-space path",
+        )
+        return self.settle(self.validated_targets[label])
 
     def run(self):
         def stage(state, label, action):
@@ -1640,33 +1793,36 @@ end
         destination_approach = targets["destination_approach"]
         place = targets["destination_place"]
 
-        stage(TaskState.HOME, "home", lambda: self.move_to("home", home))
+        stage(TaskState.HOME, "home", lambda: self.move_to_validated_joint_target("home"))
         stage(TaskState.GRIPPER_OPEN, "open gripper",
               lambda: self.set_jaw(self.task_cfg["jaw_open_position"], "open gripper"))
         stage(TaskState.SOURCE_APPROACH, "above source",
-              lambda: self.move_to("above source", source_approach))
+              lambda: self.move_line("home to above source", home, source_approach))
         stage(TaskState.APPROACH, "approach",
               lambda: self.move_line("approach", source_approach, grasp))
         stage(TaskState.GRASP, "close gripper",
               self.close_until_contact)
         stage(TaskState.LIFT, "lift", lambda: self.move_line("lift", grasp, source_approach))
         stage(TaskState.DESTINATION_APPROACH, "above destination",
-              lambda: self.move_to("above destination", destination_approach))
+              lambda: self.move_line(
+                  "source to above destination", source_approach, destination_approach
+              ))
         stage(TaskState.LOWER, "lower", lambda: self.move_line("lower", destination_approach, place))
         stage(TaskState.RELEASE, "release",
               lambda: self.set_jaw(self.task_cfg["jaw_open_position"], "release"))
         self.verify_release()
         stage(TaskState.RETREAT, "retreat",
               lambda: self.move_line("retreat", place, destination_approach))
-        stage(TaskState.RETURN_HOME, "return home", lambda: self.move_to("home", home))
+        stage(TaskState.RETURN_HOME, "return home",
+              lambda: self.move_line("destination to home", destination_approach, home))
 
         expected = self.dest + [0, 0, self.tube_cfg["length"] / 2]
         error = np.linalg.norm(floats(self.tube.getPose())[:3] - expected)
         print(f"Tube placement error: {error * 1000:.1f} mm")
         tolerance = self.task_cfg["placement_check_tolerance"]
-        if error > tolerance:
+        if not strictly_under_tolerance(error, tolerance):
             raise RuntimeError(
-                "Task failed: tube is outside the configured prototype tolerance "
+                "Task failed: tube placement error is not under the configured tolerance "
                 f"({tolerance * 1000:.1f} mm)"
             )
         print("Pick-and-place PASSED")
@@ -1680,22 +1836,18 @@ end
                 self.validate_targets()
             self.task_state.transition(TaskState.READY)
             targets = self.validated_targets
-            target_joints = self.validated_target_joints
             self.task_state.transition(TaskState.PATH_CHECK)
             self.current_task_stage = TaskState.PATH_CHECK.value
             print("[task:path_check] empty tool; gripper command and tube pose held stationary")
             
-            # Move to home using pre-validated joint solution (avoids branch jump from probe config)
-            print("-> home")
-            self.move_joints(target_joints["home"])
-            self.settle(targets["home"])
+            self.move_to_validated_joint_target("home")
             
-            self.move_to("above source", targets["source_approach"])
+            self.move_line("home to above source", targets["home"], targets["source_approach"])
             self.move_line("approach path check", targets["source_approach"],
                            targets["source_grasp"])
             self.move_line("retreat path check", targets["source_grasp"],
                            targets["source_approach"])
-            self.move_to("home", targets["home"])
+            self.move_line("above source to home", targets["source_approach"], targets["home"])
             self.task_state.transition(TaskState.COMPLETE)
             print("Empty-tool path check passed")
         except BaseException as exc:
@@ -1709,8 +1861,10 @@ def _trial_identity(sim, scene_path):
     config_files = list((ROOT / "config").glob("*.yaml"))
     try:
         simulator_version = str(sim.app.version)
-    except Exception:
-        simulator_version = None
+    except Exception as exc:
+        raise RuntimeError(f"Could not identify the CoppeliaSim version: {exc}") from exc
+    if not simulator_version.strip():
+        raise RuntimeError("CoppeliaSim returned an empty simulator version.")
     return {
         "code_id": sha256_paths(code_files, ROOT),
         "config_id": sha256_paths(config_files, ROOT),
@@ -1725,18 +1879,84 @@ def _record_unexpected_collisions(cell, recorder):
             recorder.record_collision(event)
 
 
+def _trial_safety_stop_reason(cell, failure, failure_stage, outcome):
+    if outcome == "aborted":
+        return "operator_or_runtime_abort"
+    if failure is not None and "coppeliasim stopped" in str(failure).lower():
+        return "simulator_stopped_during_task"
+    if getattr(cell, "collision_observations", None) and any(
+        event.get("collided") and not event.get("expected_contact")
+        for event in cell.collision_observations
+    ):
+        return "unexpected_collision"
+    collision_result = getattr(cell, "_last_collision_result", {})
+    collision_status = (
+        collision_result.get("status") if isinstance(collision_result, dict) else None
+    )
+    if collision_status in {
+        "collision query failed",
+        "not queried; simulation state read failed",
+        "not queried; CoppeliaSim reported stopped",
+    }:
+        return "collision_monitor_or_simulator_state_failure"
+    setup_stages = {
+        "scene_reset", "scene_bind", "target_validation", "task_start",
+        "runtime_initialization", "cleanup",
+    }
+    task_stage = getattr(cell, "current_task_stage", None)
+    if failure_stage in setup_stages or task_stage in {
+        "scene_reset", "scene_bind", "target_validation", "task_start",
+        "runtime_initialization",
+    }:
+        return f"trial_setup_failure:{task_stage or failure_stage}"
+    if task_stage in {
+        "home", "gripper_open", "source_approach", "approach", "lift",
+        "destination_approach", "lower", "release", "retreat", "return_home",
+    }:
+        return f"motion_stage_failure:{task_stage}"
+    if isinstance(failure, ContactGraspError):
+        return f"contact_verification_failure:{task_stage or failure_stage}"
+    return None
+
+
 def execute_trial(sim, configuration, scene_path, identity, trial_number,
-                  inject_failure=None, verbose_motion=False, results_directory="results"):
+                  inject_failure=None, verbose_motion=False, results_directory="results",
+                  *, batch_id=None, trial_index=None):
     if inject_failure not in (None, "missing-object", "unreachable-target", "timeout"):
         raise ValueError(f"Unknown offline failure injection mode: {inject_failure}")
+    tube_config = configuration["tube"]["test_tube"]
+    task_config = configuration["task"]["task"]
+    acceptance = task_config["acceptance"]
+    reference_frame = acceptance["placement_reference"]
     record = new_trial_record(
         code_id=identity["code_id"],
         config_id=identity["config_id"],
         scene_id=identity["scene_id"],
         simulator_version=identity["simulator_version"],
-        reference_frame="world (provisional tube shape origin)",
-        reference_frame_approved=False,
+        translation_tolerance_m=acceptance["translation_tolerance_m"],
+        orientation_tolerance_degrees=acceptance["orientation_tolerance_degrees"],
+        reference_frame=reference_frame,
+        reference_frame_approved=acceptance["reference_frame_approved"],
+        translation_tolerance_approved=acceptance["translation_tolerance_approved"],
+        orientation_scored=acceptance["orientation_scored"],
+        approval_source=acceptance.get("approval_source"),
+        batch_id=batch_id,
+        trial_index=trial_index,
     )
+    record["simulation_assumptions"] = {
+        "status": "simulation assumptions; not measured physical specifications",
+        "tube_length_m": tube_config["length"],
+        "tube_outer_diameter_m": tube_config["outer_diameter"],
+        "tube_assumed_mass_kg": tube_config["mass"],
+        "grasp_contact_region": tube_config.get("grasp", {}).get(
+            "contact_region", "not supplied by test configuration"
+        ),
+        "grasp_height_m": task_config["grasp_height"],
+        "placement_translation_tolerance_m": acceptance["translation_tolerance_m"],
+        "placement_reference": reference_frame,
+        "held_relative_pose_translation_limit_mm": 3.0,
+        "held_relative_pose_orientation_limit_degrees": GRASP_ORIENTATION_TOLERANCE_DEGREES,
+    }
     recorder = TrialRecorder(record, results_directory)
     cell = None
     initial_tube_pose = None
@@ -1771,9 +1991,39 @@ def execute_trial(sim, configuration, scene_path, identity, trial_number,
         recorder.end_stage()
 
         cell.current_task_stage = "task_start"
-        cell.disable_script(configuration["scene"]["objects"]["robot_script"])
+        cell.validate_startup_control_configuration()
         initial_tube_pose = floats(cell.tube.getPose()).tolist()
-        destination = cell.dest + [0, 0, cell.tube_cfg["length"] / 2]
+        source = np.asarray(configuration["workspace"]["racks"]["source"]["position"], dtype=float)
+        destination_fixture = np.asarray(
+            configuration["workspace"]["racks"]["destination"]["position"], dtype=float
+        )
+        tube_half_length = float(tube_config["length"]) / 2.0
+        expected_start_pose = [
+            source[0], source[1], source[2] + tube_half_length, 0.0, 0.0, 0.0, 1.0,
+        ]
+        expected_reset = {
+            "expected_tube_pose_xyzw": expected_start_pose,
+            "observed_tube_pose_xyzw": initial_tube_pose,
+            "position_error_m": translation_error_m(
+                expected_start_pose[:3], initial_tube_pose[:3]
+            ),
+            "orientation_error_degrees": orientation_error_degrees(
+                expected_start_pose[3:], initial_tube_pose[3:]
+            ),
+            "position_tolerance_m": RESET_POSITION_TOLERANCE_M,
+            "orientation_tolerance_degrees": RESET_ORIENTATION_TOLERANCE_DEGREES,
+            "verified": False,
+        }
+        record["reset_verification"] = expected_reset
+        reset_report = verify_reset_start_pose(
+            initial_tube_pose,
+            expected_start_pose,
+            position_tolerance_m=RESET_POSITION_TOLERANCE_M,
+            orientation_tolerance_degrees=RESET_ORIENTATION_TOLERANCE_DEGREES,
+        )
+        expected_reset.update(reset_report)
+        expected_reset["verified"] = True
+        destination = destination_fixture + np.array([0.0, 0.0, tube_half_length])
         expected_tube_pose = [*destination, *initial_tube_pose[3:]]
         record["measurement"]["start_tube_pose_xyzw"] = initial_tube_pose
         cell.configure_contact_geometry()
@@ -1826,7 +2076,7 @@ def execute_trial(sim, configuration, scene_path, identity, trial_number,
                 final_tube_pose = floats(cell.tube.getPose()).tolist()
                 record_tube_measurement(
                     record,
-                    reference_frame="world (provisional tube shape origin)",
+                    reference_frame=reference_frame,
                     start_pose_xyzw=initial_tube_pose,
                     expected_pose_xyzw=expected_tube_pose,
                     final_pose_xyzw=final_tube_pose,
@@ -1838,28 +2088,44 @@ def execute_trial(sim, configuration, scene_path, identity, trial_number,
         _record_unexpected_collisions(cell, recorder)
 
     if failure is None and completed:
-        outcome = "unscored"
-        failure_stage = "acceptance_definition"
-        failure_message = (
-            "Task completed, but owner-approved placement reference frame and tolerance "
-            "are not configured; this run cannot count as an acceptance success."
-        )
+        if (acceptance["reference_frame_approved"]
+                and acceptance["translation_tolerance_approved"]):
+            outcome = "success"
+            failure_stage = None
+            failure_message = None
+        else:
+            outcome = "unscored"
+            failure_stage = "acceptance_definition"
+            failure_message = (
+                "Task completed, but the placement reference or translation tolerance "
+                "is not approved in acceptance metadata."
+            )
     else:
         outcome = "aborted" if isinstance(failure, (KeyboardInterrupt, SystemExit)) else "failed"
         failure_message = (
             f"{type(failure).__name__}: {failure}" if failure is not None
             else "Trial did not complete."
         )
+    safety_stop_reason = _trial_safety_stop_reason(cell, failure, failure_stage, outcome)
+    if safety_stop_reason is not None:
+        record["safety_stop"] = True
+        record["safety_stop_reason"] = safety_stop_reason
     recorder.finish(
         outcome,
         failure_stage=failure_stage,
         failure_message=failure_message,
     )
-    print(f"[trial {trial_number}] record saved: {recorder.path} ({outcome})")
+    print(
+        f"[trial {trial_number}] record saved: {recorder.path} ({outcome}); "
+        f"failure_stage={failure_stage or 'none'}; "
+        f"message={failure_message or 'none'}"
+    )
     return record
 
 
 def _print_trial_summary(summary, records):
+    print(f"Batch ID: {summary['batch_id'] or 'not supplied'}")
+    print(f"Ordered batch identity: {summary['batch_ordered']}")
     print(f"Scored successes / N: {summary['successes']} / {summary['trials']}")
     errors_mm = [
         float(record["measurement"]["placement_translation_error_m"]) * 1000
@@ -1877,6 +2143,10 @@ def _print_trial_summary(summary, records):
     else:
         print("Placement error distribution: no captured placement measurements")
     print(f"Collision-trial count: {summary['collision_trials']}")
+    print(f"Safety-stop trial count: {summary['safety_stop_trials']}")
+    print(f"Failed / aborted / unscored / running: {summary['failures']} / "
+          f"{summary['aborted']} / {summary['unscored']} / {summary['running']}")
+    print(f"Reset verified for all records: {summary['reset_verified']}")
     failure_states = Counter(
         record["failure_stage"] or record["outcome"]
         for record in records
@@ -1891,7 +2161,9 @@ def _print_trial_summary(summary, records):
         print("Failure-state breakdown: none")
     print(
         f"Gate result: {'PASS' if summary['meets_27_of_30_gate'] else 'FAIL'} "
-        "(N=30, >=27 scored successes, zero collision trials)"
+        "(N=30, >=27 scored successes, zero collision trials, one ordered batch, "
+        "consistent identifiers, verified reset, no safety stops, "
+        "no aborted/unscored/running records)"
     )
 
 
@@ -1900,14 +2172,34 @@ def run_trial_batch(trial_count, trial_executor, inject_failure=None):
         raise ValueError("trial_count must be a positive integer")
     if inject_failure not in (None, "missing-object", "unreachable-target", "timeout"):
         raise ValueError(f"Unknown offline failure injection mode: {inject_failure}")
+    batch_id = uuid.uuid4().hex
     records = []
     injection_index = min(1, trial_count - 1)
     for index in range(trial_count):
         injection = inject_failure if index == injection_index else None
         print(f"[trial {index + 1}/{trial_count}] BEGIN")
-        record = trial_executor(index + 1, injection)
+        record = trial_executor(index + 1, injection, batch_id)
+        if record.get("batch_id") != batch_id or record.get("trial_index") != index + 1:
+            raise ValueError("trial executor returned a record with incorrect batch identity or index")
         records.append(record)
-        if record["outcome"] == "aborted" or record["failure_stage"] == "cleanup":
+        if (
+            record.get("safety_stop") is True
+            or bool(record["collision_events"])
+            or record["outcome"] in {"aborted", "unscored", "running"}
+            or record["failure_stage"] == "cleanup"
+        ):
+            acceptance_stop = record["outcome"] in {"unscored", "running"}
+            stop_reason = record.get("safety_stop_reason")
+            if stop_reason is None:
+                stop_reason = (
+                    "unscored result cannot form an acceptance batch"
+                    if acceptance_stop else "trial aborted or collision detected"
+                )
+            stop_type = "ACCEPTANCE STOP" if acceptance_stop else "SAFETY STOP"
+            print(
+                f"[trial {index + 1}/{trial_count}] {stop_type}: "
+                f"{stop_reason}"
+            )
             break
     summary = aggregate_trials(records)
     _print_trial_summary(summary, records)
@@ -1984,7 +2276,7 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             identity = _trial_identity(sim, scene_path)
             start_attempted = True
 
-            def execute(number, injected_mode):
+            def execute(number, injected_mode, batch_id):
                 return execute_trial(
                     sim,
                     configuration,
@@ -1993,6 +2285,8 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
                     number,
                     inject_failure=injected_mode,
                     verbose_motion=args.verbose_motion,
+                    batch_id=batch_id,
+                    trial_index=number,
                 )
 
             summary, _records = run_trial_batch(
@@ -2011,6 +2305,7 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
         cell.build_arm()
         cell.validate_targets()
         cell.report_robot_binding()
+        cell.validate_startup_control_configuration()
         state = int(sim.scene.simulation.state)
         scene_name = configuration["project"]["development"]["scene_name"]
         print(f"Remote API endpoint: {host}:{broker_port}")
@@ -2040,12 +2335,11 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             return 0
 
         if args.home_only:
-            cell.disable_script(configuration["scene"]["objects"]["robot_script"])
             sim.self.setStepping(True)
             start_attempted = True
             start_simulation(sim)
             cell.initialize_runtime_motion()
-            pose_error = cell.move_to("guarded home-only check", cell.validated_targets["home"])
+            pose_error = cell.move_to_validated_joint_target("home")
             print(
                 f"Home TCP position error: {pose_error['position_error_m'] * 1000:.3f} mm; "
                 f"orientation error: {pose_error['orientation_error_degrees']:.3f} deg"
@@ -2054,7 +2348,6 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             return 0
 
         if args.path_check:
-            cell.disable_script(configuration["scene"]["objects"]["robot_script"])
             sim.self.setStepping(True)
             start_attempted = True
             start_simulation(sim)
@@ -2067,7 +2360,6 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             print(f"[clearance-diagnostic] Scene: {scene_path}")
             if args.compare_scene:
                 print(f"[clearance-diagnostic] Comparison mode: will measure {args.compare_scene} next")
-            cell.disable_script(configuration["scene"]["objects"]["robot_script"])
             sim.self.setStepping(True)
             start_attempted = True
             start_simulation(sim)
@@ -2107,7 +2399,7 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
                 cell2 = Cell(sim, configuration)
                 cell2.verbose_motion = args.verbose_motion
                 cell2.bind()
-                cell2.disable_script(configuration["scene"]["objects"]["robot_script"])
+                cell2.validate_startup_control_configuration()
                 sim.self.setStepping(True)
                 start_simulation(sim)
                 print("[clearance-diagnostic] Simulation started for comparison scene")
@@ -2126,86 +2418,16 @@ def main(argv: Sequence[str] | None = None, *, sim_module=None,
             print("[clearance-diagnostic] Stage 0.3 diagnostic complete")
             return 0
 
-        cell.disable_script(configuration["scene"]["objects"]["robot_script"])
-        code_files = list((ROOT / "src").glob("*.py"))
-        code_files.extend((ROOT / "src" / "task_controller").glob("*.py"))
-        config_files = list((ROOT / "config").glob("*.yaml"))
-        try:
-            simulator_version = str(sim.app.version)
-        except Exception:
-            simulator_version = None
-        initial_tube_pose = floats(cell.tube.getPose()).tolist()
-        destination = cell.dest + [0, 0, cell.tube_cfg["length"] / 2]
-        expected_tube_pose = [*destination, *initial_tube_pose[3:]]
-        record = new_trial_record(
-            code_id=sha256_paths(code_files, ROOT),
-            config_id=sha256_paths(config_files, ROOT),
-            scene_id=sha256_file(scene_path),
-            simulator_version=simulator_version,
-            reference_frame="world (provisional tube shape origin)",
-            reference_frame_approved=False,
+        identity = _trial_identity(sim, scene_path)
+        record = execute_trial(
+            sim,
+            configuration,
+            scene_path,
+            identity,
+            1,
+            verbose_motion=args.verbose_motion,
         )
-        record["measurement"]["start_tube_pose_xyzw"] = initial_tube_pose
-        cell.trial_recorder = TrialRecorder(record)
-        try:
-            cell.current_task_stage = "task_start"
-            cell.trial_recorder.begin_stage("task_start")
-            cell.configure_contact_geometry()
-            sim.self.setStepping(True)
-            start_attempted = True
-            start_simulation(sim)
-            sim.self.step()
-            cell.build_arm()
-            cell.command(cell.q)
-            cell.trial_recorder.end_stage()
-            cell.current_task_stage = "task_start"
-            cell.run()
-            final_tube_pose = floats(cell.tube.getPose()).tolist()
-            record_tube_measurement(
-                record,
-                reference_frame="world (provisional tube shape origin)",
-                start_pose_xyzw=initial_tube_pose,
-                expected_pose_xyzw=expected_tube_pose,
-                final_pose_xyzw=final_tube_pose,
-            )
-            for event in cell.collision_observations:
-                if event.get("collided") and not event.get("expected_contact"):
-                    cell.trial_recorder.record_collision(event)
-            cell.trial_recorder.finish(
-                "unscored",
-                failure_stage="acceptance_definition",
-                failure_message=(
-                    "Task completed, but owner-approved placement reference frame and tolerance "
-                    "are not configured; this run cannot count as an acceptance success."
-                ),
-            )
-            print(f"Trial record saved: {cell.trial_recorder.path}")
-        except BaseException as exc:
-            try:
-                final_tube_pose = floats(cell.tube.getPose()).tolist()
-                record_tube_measurement(
-                    record,
-                    reference_frame="world (provisional tube shape origin)",
-                    start_pose_xyzw=initial_tube_pose,
-                    expected_pose_xyzw=expected_tube_pose,
-                    final_pose_xyzw=final_tube_pose,
-                )
-            except Exception as measurement_exc:
-                record["measurement"]["capture_error"] = (
-                    f"{type(measurement_exc).__name__}: {measurement_exc}"
-                )
-            for event in cell.collision_observations:
-                if event.get("collided") and not event.get("expected_contact"):
-                    cell.trial_recorder.record_collision(event)
-            outcome = "aborted" if isinstance(exc, (KeyboardInterrupt, SystemExit)) else "failed"
-            cell.trial_recorder.finish(
-                outcome,
-                failure_stage=cell.current_task_stage,
-                failure_message=f"{type(exc).__name__}: {exc}",
-            )
-            print(f"Trial record saved: {cell.trial_recorder.path}")
-            raise
-        return 0
+        return 0 if record["outcome"] == "success" else 1
     except BaseException as exc:
         try:
             simulation_state = int(sim.scene.simulation.state)

@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+SIMULATION_PLACEMENT_TRANSLATION_TOLERANCE_M = 0.005
 
 
 def _mapping(value: Any, label: str) -> dict:
@@ -225,6 +226,48 @@ def load_configuration() -> dict:
         raise ValueError("task.candidate_tool_yaws_degrees must be a non-empty list")
     for index, yaw in enumerate(yaws):
         _number(yaw, f"task.candidate_tool_yaws_degrees[{index}]")
+    acceptance = _mapping(task_values.get("acceptance"), "task.acceptance")
+    reference = acceptance.get("placement_reference")
+    if reference != "world/generated_cylinder_geometric_center_object_origin":
+        raise ValueError(
+            "task.acceptance.placement_reference must identify the simulation cylinder "
+            "geometric centre/object origin in world coordinates"
+        )
+    for name in ("reference_frame_approved", "translation_tolerance_approved",
+                 "orientation_scored"):
+        if not isinstance(acceptance.get(name), bool):
+            raise ValueError(f"task.acceptance.{name} must be a boolean")
+    tolerance = _number(
+        acceptance.get("translation_tolerance_m"),
+        "task.acceptance.translation_tolerance_m",
+        positive=True,
+    )
+    if tolerance != float(task_values["placement_check_tolerance"]):
+        raise ValueError(
+            "task.acceptance.translation_tolerance_m must equal "
+            "task.placement_check_tolerance"
+        )
+    if tolerance != SIMULATION_PLACEMENT_TRANSLATION_TOLERANCE_M:
+        raise ValueError(
+            "simulation placement translation tolerance must remain the specified 0.005 metres"
+        )
+    approval_source = acceptance.get("approval_source")
+    if (acceptance["reference_frame_approved"] or acceptance["translation_tolerance_approved"]):
+        if not isinstance(approval_source, str) or not approval_source.strip():
+            raise ValueError(
+                "approved placement metadata requires task.acceptance.approval_source"
+            )
+    orientation_tolerance = acceptance.get("orientation_tolerance_degrees")
+    if acceptance["orientation_scored"]:
+        _number(
+            orientation_tolerance,
+            "task.acceptance.orientation_tolerance_degrees",
+            positive=True,
+        )
+    elif orientation_tolerance is not None:
+        raise ValueError(
+            "task.acceptance.orientation_tolerance_degrees must be null when orientation is unscored"
+        )
     _number(task_values.get("home_x_offset"), "task.home_x_offset")
     geometry = _mapping(task.get("scene_geometry"), "task.scene_geometry")
     for name in ("table_radius", "table_height", "fixture_radius", "fixture_height"):
@@ -238,6 +281,12 @@ def load_configuration() -> dict:
     for name in ("install_root_env", "default_install_root", "relative_path"):
         if not isinstance(robot_model.get(name), str) or not robot_model[name].strip():
             raise ValueError(f"models.robot.{name} must be a non-empty string")
+    project_model_path = robot_model.get("project_relative_path")
+    if project_model_path is not None:
+        if not isinstance(project_model_path, str) or not project_model_path.strip():
+            raise ValueError("models.robot.project_relative_path must be null or a non-empty relative path")
+        if Path(project_model_path).is_absolute() or ".." in Path(project_model_path).parts:
+            raise ValueError("models.robot.project_relative_path must stay inside the LabForge root")
     gripper_model = _mapping(models.get("gripper"), "models.gripper")
     if not isinstance(gripper_model.get("project_relative_path"), str) or not gripper_model["project_relative_path"].strip():
         raise ValueError("models.gripper.project_relative_path must be a non-empty path")

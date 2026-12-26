@@ -1,4 +1,6 @@
-# Stage 0.3 Diagnostic Results - Startup Clearance Measurement
+# Stage 0.3 Diagnostic Results - Startup Clearance Measurement (Historical)
+
+> **Superseded for current package status.** Retain this report as historical. The live clearance diagnostic log available in this checkout contains measurement API failures and does not establish a dynamic clearance pass. See [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md).
 
 **Date:** 2026-01-26  
 **Commit:** 3ad4eff (with collision monitoring fixes)  

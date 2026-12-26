@@ -1,4 +1,5 @@
-# Provisional standard test-tube dimensions. Measure the actual tube before final design.
+# Simulation-only cylinder dimensions; these are not measurements of a physical tube.
+# Measure the actual tube before any real-workcell design or acceptance.
 units: metres
 test_tube:
   length: 0.100

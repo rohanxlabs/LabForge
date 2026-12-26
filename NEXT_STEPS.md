@@ -1,250 +1,64 @@
-# LabForge Next Steps
+# LabForge next steps
 
-**Updated:** 2026-12-26  
-**Context:** Package 3 (Motion Safety) validated via kinematic probe; ready for Package 4 (Contact Grasp)  
+> **Current status:** This is a CoppeliaSim simulation prototype, not validated medical/laboratory equipment or real-hardware control. The older execution plan below has been replaced by the evidence-based G0–G6 status in [README.md](README.md), [PROGRESS.md](PROGRESS.md), and [docs/BASELINE_CLOSEOUT_STAGE_0.4.md](docs/BASELINE_CLOSEOUT_STAGE_0.4.md). Historical logs remain in `results/`; do not overwrite or discard failures.
 
----
+## Required order
 
-## Immediate Next Steps
+1. **G0 — Scope and assumptions:** Keep all physical tube/rack/mass values labeled provisional. Do not infer physical performance from simulation.
+2. **G1 — Windows setup:** Install Python dependencies from `requirements-dev.txt`; run the offline suite and `python -m src.validate_config`.
+3. **G2 — Simulator/scene preflight:** Use licensed CoppeliaSim Edu 4.11 with ZeroMQ Remote API v2. Record the exact About-dialog build, endpoint (default `127.0.0.1:24020`), scene ID, code ID, and config ID. Back up the open scene before any command that reloads it.
+4. **G3 — Dynamic startup/path safety:** Resolve the observed startup joint drift and unexpected UR5/Table collision through an approved human GUI inspection and a separately approved supervised run. Do not tune configuration to get a pass or switch the robot to kinematic mode. Stop on any drift/collision.
+5. **G4 — Contact grasp/release:** Only after G3 passes, run the single operator-supervised procedure in [docs/PACKAGE_4_GRASP_TEST.md](docs/PACKAGE_4_GRASP_TEST.md). Preserve complete contact, pose, collision, and operator evidence. No successful live grasp is currently retained.
+6. **G5 — Placement scoring:** Offline implementation now uses the simulation-only generated-cylinder geometric centre/object origin in world coordinates. One validated configuration value supplies the runtime check and approved translation tolerance; acceptance is strictly under 5 mm. Orientation is measured but unscored. This does not establish a live placement pass.
+7. **G6 — Repeatability:** Offline records and aggregation now enforce one batch ID, ordered unique indices, consistent identifiers, verified reset, immutable trial files, and stop-on-safety-failure behavior. No live batch has run. It remains blocked until G3/G4 pass live review, one contact-based transfer passes live review, and the operator explicitly approves the exact supervised batch.
 
-### 1. ✅ COMPLETE — Stage 0.3 Diagnostic and Package 3 Validation
+## Commands
 
-**Status:** Successfully completed 2026-12-26
+Run only the offline checks unless the human operator has approved the exact live scene action:
 
-**Stage 0.3 Results:**
-- Collision-free scene identified: `LabForge_1.ttt`
-- Collision reproduced in: `LabForge_before_wp5.ttt`
-- Root cause: Scene-internal collision data inconsistency (not physics settling or insufficient clearance)
-- Fix applied: Copied `LabForge_1.ttt` to `LabForge.ttt` as default scene
-
-**Package 3 Kinematic Probe Results:**
-- 46 steps executed through full workspace
-- 1,426 collision checks (46 steps × 31 checks each)
-- **Zero collisions detected**
-- TCP model error: 0.042 mm max, 0.015 mm mean
-- Smooth joint interpolation through 3-4 radian changes
-
-**Validation:**
-- ✅ Startup collision eliminated
-- ✅ Collision monitoring operational
-- ✅ Forward kinematics accurate
-- ✅ Joint interpolation validated
-- ✅ 33-day blocker RESOLVED
-
-**Evidence:**
-- `results/clearance_LabForge_1_20261225_214344.log` — Clearance diagnostic
-- `results/path_check_20261226_002807.log` — Kinematic probe success
-- `docs/STAGE_0.3_DIAGNOSTIC_RESULTS.md` — Stage 0.3 findings
-- `docs/PACKAGE_3_PATH_CHECK_FIX.md` — IK branch jump fix
-- `docs/BASELINE_AUDIT_STAGE_0.1.md` — Updated with Package 3 validation
-
----
-
-### 2. ⏭️ NEXT — Package 4: Contact Grasp Validation
-
-**Purpose:** Validate RG2 signal-based grasp and relative-pose drift monitoring in live CoppeliaSim execution
-
-**Prerequisites:** ✅ Package 3 validated
-
-**Test Procedure:** See `docs/PACKAGE_4_GRASP_TEST.md` for complete instructions
-
-**Quick Start:**
 ```powershell
-# 1. Verify preflight passes
-python -m src.pick_and_place --preflight
-
-# 2. Start CoppeliaSim Edu 4.11 (ZeroMQ Remote API on port 24020)
-
-# 3. Execute full pick-and-place task
-python -m src.pick_and_place > results/package4_grasp_test_live_$(Get-Date -Format 'yyyyMMdd_HHmmss').log 2>&1
+.\.venv\Scripts\python.exe -m src.validate_config
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-**What to Observe:**
-1. RG2 fingers close when "RG2 signal: close" appears in log
-2. Tube lifts with gripper during LIFT phase
-3. Tube stays centered during DESTINATION_APPROACH (< 3 mm drift)
-4. Tube lowers smoothly during LOWER phase
-5. RG2 fingers open when "RG2 signal: open" appears in log
+Supervised live commands, in gate order:
 
-**Success Criteria:**
-- ✅ RG2 actuation confirmed (fingers move on command)
-- ✅ Tube grasped and held throughout LIFT, DESTINATION_APPROACH, LOWER
-- ✅ Relative-pose drift < 3 mm translation, < 5 deg rotation
-- ✅ All phases complete: HOME → SOURCE_APPROACH → GRASP → LIFT → DESTINATION_APPROACH → LOWER → RELEASE → HOME
+```powershell
+.\.venv\Scripts\python.exe -m src.pick_and_place --preflight
+.\.venv\Scripts\python.exe -m src.pick_and_place --home-only
+.\.venv\Scripts\python.exe -m src.pick_and_place --path-check
+```
 
-**Expected Outcome:**
-- **Best case:** Full task completion → Package 4 VALIDATED → proceed to Package 5
-- **Partial success:** RG2 works but grasp fails → adjust grasp approach, verify tube properties, retest
-- **Early failure:** Collision or path issue → review collision log, adjust targets
+One transfer (not a batch), only after the motion gate is live-reviewed:
 
-**Duration:** ~5-10 minutes
+```powershell
+$stamp = Get-Date -Format "yyyyMMdd_HHmmss_fff"
+$log = "results\single_transfer_{0}.log" -f $stamp
+if (Test-Path $log) { throw "Refusing to overwrite evidence: $log" }
+.\.venv\Scripts\python.exe -u -m src.pick_and_place 2>&1 | Tee-Object -FilePath $log
+$exitCode = $LASTEXITCODE
+"EXIT_CODE=$exitCode LOG=$log"
+```
 
-**Risk Level:** MEDIUM (live simulation, operator-supervised)
+Exact repeatability command for a future approved run only (not authorized now):
 
----
+```powershell
+.\.venv\Scripts\python.exe -m src.pick_and_place --trials 30
+```
 
-### 3. Package 5 — 30-Trial Repeatability
+**Do not run the batch now.** G3/G4 and the prerequisite live contact transfer remain unpassed. Offline safeguards are not live evidence. Before the operator starts it, confirm the acceptance version and identifiers, approved simulation-only reference/tolerance, deterministic reset, scene backup, endpoint, and visible operator presence. Start once; do not retry or restart any trial to improve the score.
 
-**Prerequisites:**
-- ✅ Package 3 validated
-- ⏸️ Package 4 validated (waiting for live test)
-- 🚫 **BLOCKER:** Placement reference frame undefined
+All commands that load `simulation/scenes/LabForge.ttt` replace the scene currently open in CoppeliaSim. Save a separate backup before running them. Use `--build-scene` only from a new empty scene and never edit `.ttt` binaries by hand.
 
-**Current Blocker:**
+## Models and evidence
 
-From `docs/requirements.md`:
-> Tube pose reference at pick/place: Not defined  
-> Blocker. Select the tube-local reference point and the world/task frame used for both poses.
+The UR5 source path is `models\robots\non-mobile\UR5.ttm` under `COPPELIASIM_ROOT`; the RG2 local path is `simulation\models\grippers\RG2_LabForge.ttm`, copied from the installed library only when the user's license permits. Model and embedded-scene redistribution rights are unconfirmed, so source archives exclude `.ttm`/`.ttt` files. The project MIT license does not license CoppeliaSim assets.
 
-**Required Owner Decisions:**
+Retain complete live logs/trial records under `results/`. This directory is ignored and not included in source archives. Cite a retained record for each live claim. Latest relevant evidence:
 
-1. **Tube-local reference point:** Which point on the tube is measured for placement error?
-   - Option A: Tube geometric center (most common)
-   - Option B: Bottom face center (contact point with destination pad)
-   - Option C: Top face center (cap center)
-   - Option D: Custom point (specify Z-offset from base)
+- Startup hold failure: `results/home_ik_startup_joint_hold_20261226_1546.log`
+- HOME collision during full task: `results/package4_contact_grasp_live_20261226_152132_260.log` and `results/trial-ac05d95c60e64d8ea3cac466f32f1572.json`
+- Historical limited home-only result: `results/phase2_home_only_live_measured.log`
+- IK route failure after home validation: `results/home_ik_preflight_20261226_review2.log`
 
-2. **World/task frame:** Which coordinate system measures placement error?
-   - Option A: World origin [0, 0, 0] with +Z up (current workspace.yaml convention)
-   - Option B: Destination pad local frame (placement error relative to target pad)
-   - Option C: Robot base frame
-
-3. **Placement tolerance confirmation:**
-   - Translation: 5 mm target (confirmed in requirements)
-   - Orientation: Is this part of acceptance?
-     - If YES: specify tolerance (e.g., 5 degrees about Z-axis)
-     - If NO: document that orientation is not scored
-
-**Implementation After Decision:**
-
-1. Add placement error calculation to `src/task_controller/grasp_monitor.py`:
-   ```python
-   def measure_placement_error(self, tube_handle, target_position):
-       """Measure tube reference point error from target."""
-       # Get tube pose
-       tube_pose = self.scene.getObject(tube_handle).getPose()
-       
-       # Compute tube reference point (owner-defined)
-       tube_ref_point = compute_reference_point(tube_pose, self.tube_config)
-       
-       # Compute translation error
-       translation_error = euclidean_distance(tube_ref_point, target_position)
-       
-       # Compute orientation error (if required)
-       orientation_error = compute_orientation_error(tube_pose, target_orientation)
-       
-       return translation_error, orientation_error
-   ```
-
-2. Update `--trials N` to score each trial:
-   ```python
-   for trial_num in range(1, num_trials + 1):
-       result = execute_pick_and_place()
-       if result.success:
-           placement_error = measure_placement_error(tube, destination)
-           results.append({
-               'trial': trial_num,
-               'success': True,
-               'placement_error_mm': placement_error,
-               'phases_completed': result.phases
-           })
-   ```
-
-3. Run 30-trial batch:
-   ```powershell
-   python -m src.pick_and_place --trials 30 > results/package5_repeatability_30trials_$(Get-Date -Format 'yyyyMMdd_HHmmss').log 2>&1
-   ```
-
-4. Aggregate results:
-   - Success count (target: ≥ 27/30)
-   - Mean placement error
-   - Max placement error
-   - Standard deviation
-
-**Gate:** At least 27/30 trials successful with placement error < 5 mm
-
-**If Package 5 passes:** Phase 0 prototype acceptance COMPLETE
-
----
-
-## Status Summary
-
-| Package | Status | Blocker | Next Action |
-|---|---|---|---|
-| **Package 1: Configuration** | ✅ COMPLETE | — | — |
-| **Package 2: Home Target** | ✅ COMPLETE | — | — |
-| **Package 3: Motion Safety** | ✅ VALIDATED | — | — |
-| **Package 4: Contact Grasp** | ⏭️ READY | — | **Owner runs live test (see docs/PACKAGE_4_GRASP_TEST.md)** |
-| **Package 5: Repeatability** | 🚫 BLOCKED | Placement reference undefined | Owner defines reference frame and tolerance |
-
----
-
-## Open Questions for Owner
-
-### Critical (Blocks Package 5):
-
-1. **Placement reference frame:**
-   - Which tube-local point to measure? (geometric center / bottom face / top face / custom)
-   - Which world/task frame to use? (world origin / destination pad / robot base)
-   - Is orientation part of acceptance? If yes, what tolerance?
-
-### Important (Affects Validation):
-
-2. **Physical tube properties** (affects Package 4 grasp validation):
-   - Actual mass? (config shows provisional 10 g)
-   - Material and surface friction?
-   - Cap type and permitted grasp region?
-
-### Optional (Not Blocking):
-
-3. **Cycle time:**
-   - Is cycle time an acceptance criterion?
-   - If yes, what is the target?
-
-4. **Asset licensing** (affects distribution):
-   - UR5 model from CoppeliaSim library — redistribution rights?
-   - RG2 model from CoppeliaSim library — redistribution rights?
-
-5. **Performance optimization:**
-   - Collision checking is correct but slow (~0.7s per check)
-   - Add `--fast-motion` flag to reduce check frequency during validated moves?
-   - Estimated effort: 1 hour implementation + retest
-
----
-
-## Recent Progress
-
-**2026-12-26:**
-- ✅ Package 3 (Motion Safety) VALIDATED
-- ✅ Kinematic probe: 46 steps, 0 collisions, 0.042 mm TCP error
-- ✅ Fixed IK branch jump error in path-check home move
-- ✅ Updated documentation: BASELINE_AUDIT_STAGE_0.1.md, AGENTS.md
-- ✅ Prepared Package 4 test instructions: docs/PACKAGE_4_GRASP_TEST.md
-
-**2026-12-25:**
-- ✅ Executed Stage 0.3 clearance diagnostic
-- ✅ Identified collision-free scene (LabForge_1.ttt)
-- ✅ Confirmed root cause: scene-internal collision data inconsistency
-- ✅ Applied fix: collision-free scene now default
-- ✅ 33-day startup collision blocker RESOLVED
-
-**Next Milestone:** Package 4 validation (owner-executed live CoppeliaSim test)
-
----
-
-## Performance Note
-
-**Collision Checking Speed:**
-- Current: ~0.7 seconds per collision check (31 checks per step)
-- Impact: Large joint moves (3-4 rad) take 2-3 minutes
-- Classification: Performance issue, NOT correctness issue
-- Options:
-  1. Accept current behavior (safe, thorough checking)
-  2. Optimize: Add flag to reduce check frequency during validated moves
-  
-**Recommendation:** Accept current behavior for now. Optimize only if cycle time becomes an acceptance criterion.
-
----
-
-**Document Status:** CURRENT  
-**Next Update:** After Package 4 live test execution
+These are not interchangeable gates: an offline test, preflight, home-only result, kinematic probe, or separate RG2 controller check is not a live contact-grasp or repeatability pass.

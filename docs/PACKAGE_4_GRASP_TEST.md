@@ -1,354 +1,87 @@
-# Package 4 — Contact Grasp Validation Test
+# Package 4 — Contact-Grasp Gate
 
-**Date:** 2026-12-26  
-**Purpose:** Validate RG2 signal-based grasp and relative-pose drift monitoring during live CoppeliaSim execution  
-**Prerequisites:** Package 3 validated (collision monitoring, kinematics, motion control)  
+**Status: BLOCKED pending one supervised live run and retained evidence.** Offline tests verify code behavior only; they do not establish simulator contact or a successful grasp. The human operator performs the live run. Do not start a 30-trial batch.
 
----
+## Gate scope
 
-## Test Overview
+The one-run gate checks that:
 
-Package 4 validates that:
-1. RG2 open/close signals reach the gripper Lua script and actuate fingers
-2. Tube is grasped and held during LIFT, DESTINATION_APPROACH, and LOWER phases
-3. Relative-pose drift monitor detects tube slip (3 mm translation / 5 deg rotation limits)
-4. Grasp success/failure is correctly reported
+1. The embedded RG2 controller responds to the configured open/close signal.
+2. The tube is dynamic and respondable, has no parent, and obtains simultaneous simulator-reported contact with the configured left and right finger shapes.
+3. During LIFT, DESTINATION_APPROACH, and LOWER, both contacts persist and tube-to-TCP drift remains within 3 mm and 5 degrees.
+4. On RELEASE, finger contacts are absent and the tube remains stable at the configured destination for three consecutive samples.
 
-**What This Test Does NOT Validate:**
-- Placement accuracy (Package 5, blocked on reference frame definition)
-- Repeatability (Package 5, requires 30-trial batch)
-- Cycle time (not specified as acceptance criterion)
+This is not placement acceptance, repeatability, cycle-time, hardware, or physical-tube validation. No 30-trial testing is part of Package 4.
 
----
+## Audited RG2 interface and contact geometry
 
-## Safety Reminders
+The checked-in [RG2_LabForge.ttm](../simulation/models/grippers/RG2_LabForge.ttm) is byte-identical to the inspected CoppeliaSim Edu 4.11 library model (SHA-256 `aa20eb867afeb81c376bdfab7ef39fa07f771b905fe9a36b206a60d42a1f92b4`). The read-only model snapshot and embedded script (source SHA-256 `0337c01980de94f1afb14b5f2c7a6957808bbe035d44ed2673af9775acbbc8de`) are recorded in [rg2_current_scene_inspection_20261223.json](grippers/inventories/rg2_current_scene_inspection_20261223.json).
 
-Before running ANY live test:
+The active Lua script:
 
-1. ✅ CoppeliaSim window is visible and monitored throughout test
-2. ✅ Emergency stop available (stop simulation button ready)
-3. ✅ Scene file is the validated collision-free version (`LabForge.ttt` or `LabForge_1.ttt`)
-4. ✅ Workspace is clear of unintended objects
-5. ✅ You are prepared to observe and record:
-   - Gripper finger motion during open/close signals
-   - Tube behavior during grasp attempt
-   - Any collision warnings
-   - Any unexpected motion
+- Reads integer scene property `signal.RG2_open`; nonzero means open and zero/missing means close.
+- Commands `/RG2/rightJoint/rightLink/rightJoint/rightLink/openCloseJoint` at the model's existing 0.05 m/s setting and 20 N simulated force cap.
+- Runs the existing custom `centerJoint` callback.
 
----
+Python writes only the configured `signal.RG2_open` property through the existing `jaw_open_signal` mapping. The Lua child script remains the sole writer of the RG2 actuated joints. The embedded script also contains a commented example of attachment-based grasping; it is inactive and must remain unused. No tube parenting, reparenting, attachment, or pose teleport is permitted.
 
-## Test Procedure
+The configured contact shapes are `/RG2/leftJoint/leftLink/leftJoint/leftLink/leftLink1_visible` and `/RG2/rightJoint/rightLink/rightJoint/rightLink/rightLink1_visible`. In the inspected model, these visible meshes are collidable but originally non-respondable; the build configures them as respondable contact shapes. The hidden `leftTouch` and `rightTouch` proxies are non-collidable, so they are not accepted as physical contact evidence. At runtime, the gate verifies both visible shapes are collidable/respondable and reads the contact-pair report from the dynamic tube, requiring its pair list to contain each exact finger handle.
 
-### Step 1: Verify Scene and Configuration
+## Simulation assumptions (not physical measurements)
 
-**Before starting CoppeliaSim:**
+- The configured tube is a provisional upright cylinder: 100 mm long, 16 mm outside diameter, and 10 g configured mass. Its actual physical mass, cap, material, and allowed grasp region are unknown. Do not tune mass, friction, jaw force, grasp offset, or drift thresholds for a passing result.
+- The source and destination fixtures and tube are simulation assumptions. Release requires the tube centre to be strictly under the same configured 5 mm destination translation tolerance and stable for three consecutive samples. This is not a measurement of a physical tube or evidence of hardware placement performance.
+- The RG2's 20 N value is a simulator motor-force cap, not a measured tube contact force or hardware specification.
+- Preserve the measured run outcome, including failure, warnings, poses, and contacts. Do not replace failed evidence.
 
-```powershell
-# Confirm collision-free scene is default
-Get-Item simulation/scenes/LabForge.ttt
+## Operator prerequisites and visible checklist
 
-# Confirm configuration matches Package 3 validated state
-python -m src.pick_and_place --preflight
-```
+Before starting:
 
-**Expected preflight output:**
-```
-✓ Configuration validation passed
-✓ All 27 required paths exist
-✓ Base position error: 0.000 mm
-✓ Configured targets reachable
-```
+- [ ] Confirm CoppeliaSim Edu 4.11, the intended saved LabForge scene, and ZeroMQ Remote API on the configured endpoint (default port 24020).
+- [ ] Ensure simulation is stopped, the operator can see the full CoppeliaSim window throughout, and the Stop Simulation control is immediately available.
+- [ ] Confirm the tube is upright on the source fixture and the workspace is clear. Do not adjust the tube mass, friction, motor force, grasp offset, or gate limits.
+- [ ] Review the current Package 3 startup/collision blocker in [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md). Do not proceed if startup joint drift, an unexpected collision, or any unsafe scene state is observed.
+- [ ] Create a fresh log path under `results/`. Do not overwrite or discard earlier logs.
 
-**If preflight fails:** STOP. Do not proceed to live test until preflight passes.
+During the single run, watch:
 
-### Step 2: Start CoppeliaSim
+- [ ] HOME and approach motions; stop on unintended collision, joint drift, or unexpected motion.
+- [ ] GRASP: fingers close on the tube; no jump, snap, parent/attachment shortcut, or one-sided contact.
+- [ ] LIFT, DESTINATION_APPROACH, LOWER: tube follows the gripper without slipping, falling, or visibly rotating; stop on any alarm or loss of contact.
+- [ ] RELEASE: fingers open, tube separates from both fingers, and remains upright/stationary on the destination.
 
-1. Open CoppeliaSim Edu 4.11
-2. Verify ZeroMQ Remote API server is running (default port 24020)
-3. Load blank/empty scene initially
-4. Keep CoppeliaSim window visible
+Stop the simulation immediately if an unexpected collision, startup drift, loss of bilateral contact, tube drop/slip, object teleport/attachment, API/contact-query failure, or behavior inconsistent with the log appears. Preserve the full log and report the last stage, visible state, and stop state. Do not retry as part of this run.
 
-### Step 3: Execute Grasp Test
+## Exact one-run command (PowerShell, repository root)
 
-**Command:**
-```powershell
-python -m src.pick_and_place
-```
-
-**This executes the full pick-and-place task:**
-1. Loads `simulation/scenes/LabForge.ttt`
-2. Starts simulation
-3. Moves to home
-4. Approaches source
-5. Opens gripper
-6. Grasps tube (closes gripper)
-7. Lifts tube
-8. Moves to destination approach
-9. Lowers tube
-10. Releases (opens gripper)
-11. Returns to home
-
-**Duration:** ~5-10 minutes (depending on collision check frequency)
-
-### Step 4: Observe and Record
-
-**What to watch for during execution:**
-
-| Phase | Key Observation | Success Indicator | Failure Indicator |
-|---|---|---|---|
-| **GRASP** | RG2 fingers close when signal sent | Fingers move inward, contact tube | Fingers don't move OR move but don't reach tube |
-| **LIFT** | Tube moves with gripper | Tube rises with TCP, stays centered | Tube falls, slips, or rotates excessively |
-| **DESTINATION_APPROACH** | Tube held during horizontal move | Tube maintains orientation | Tube slip triggers relative-pose alarm |
-| **LOWER** | Tube descends with gripper | Tube lowers smoothly to destination pad | Tube falls prematurely |
-| **RELEASE** | RG2 fingers open when signal sent | Fingers move outward, tube released | Fingers don't move OR tube stuck to gripper |
-
-**Terminal Output to Capture:**
-
-The script logs each phase transition, collision checks, and grasp monitor results:
-```
-[INFO] Phase: SOURCE_APPROACH
-[INFO] Phase: GRASP
-[INFO] RG2 signal: close
-[INFO] Phase: LIFT
-[INFO] Grasp monitor: tube drift 1.2 mm, 0.8 deg - OK
-[INFO] Phase: DESTINATION_APPROACH
-[INFO] Grasp monitor: tube drift 2.5 mm, 1.2 deg - OK
-...
-```
-
-**Save complete output:**
-```powershell
-python -m src.pick_and_place > results/package4_grasp_test_live_$(Get-Date -Format 'yyyyMMdd_HHmmss').log 2>&1
-```
-
-### Step 5: Analyze Results
-
-**After test completes or stops, review the log:**
+Run this once only; it intentionally omits `--trials`:
 
 ```powershell
-# View last 50 lines
-Get-Content results/package4_grasp_test_live_*.log | Select-Object -Last 50
+New-Item -ItemType Directory -Force results | Out-Null
+$stamp = Get-Date -Format "yyyyMMdd_HHmmss_fff"
+$log = "results\package4_contact_grasp_live_{0}.log" -f $stamp
+if (Test-Path $log) { throw "Refusing to overwrite existing evidence: $log" }
+python -u -m src.pick_and_place 2>&1 | Tee-Object -FilePath $log
+$exitCode = $LASTEXITCODE
+"EXIT_CODE=$exitCode LOG=$log"
 ```
 
-**Success Criteria:**
+The command runs the normal single pick-and-place task. It does not run physics or start CoppeliaSim from this assistant; the operator starts the single supervised live run with the scene visible.
 
-| Criterion | Evidence Required |
-|---|---|
-| **RG2 actuation** | Log shows "RG2 signal: close" and "RG2 signal: open" at correct phases |
-| **Grasp success** | Tube lifts with gripper (visual) AND log shows no "tube lost" alarm |
-| **Relative-pose monitoring** | Log shows grasp monitor drift measurements during LIFT, DESTINATION_APPROACH, LOWER |
-| **Drift within limits** | All drift measurements show < 3 mm translation AND < 5 deg rotation |
-| **Task completion** | Log shows all phases executed: HOME → SOURCE_APPROACH → GRASP → LIFT → DESTINATION_APPROACH → LOWER → RELEASE → HOME |
+## Evidence to retain and send for assessment
 
-**Partial Success (Still Useful):**
+Provide the complete, unedited `results\package4_contact_grasp_live_<timestamp>.log` and operator observations. Capture:
 
-If the task fails partway through, record:
-- Which phase failed
-- Last successful phase
-- Error message or traceback
-- CoppeliaSim visual state at failure
+- Scene path, endpoint, resolved required object paths, validated startup/configuration output, run exit code, and final simulator state.
+- Every `[task:...]` stage and any collision, warning, traceback, or stop message.
+- `[contact-evidence]` and `[contact-evidence-detail]` JSON records: tube dynamic/respondable flags, parent handle, both finger-surface readiness and left/right contact booleans, world tube pose, TCP-relative tube pose, step, and task state.
+- During LIFT, DESTINATION_APPROACH, and LOWER: all logged `translation_drift_mm` and `rotation_drift_degrees` values. Required limits are the existing 3 mm and 5 degrees.
+- During RELEASE: all `[release-sample]` records and `[release-evidence] PASS`, including destination position error, contact loss, stable-sample count, and released pose drift.
+- Operator's visual notes: whether both fingers visibly contacted the tube, whether it followed the gripper through each required phase, whether release separated it, whether it was stable on the destination, and the exact point/reason the operator stopped (if stopped early).
 
-Even a failure provides validation data:
-- If GRASP phase completes, RG2 signals are working
-- If LIFT fails but gripper closed, we validate actuation but identify grasp strength issue
-- If relative-pose alarm fires, we validate monitoring is operational
+Expected code log markers include `[task:grasp]`, `[rg2-signal]` (signal name, value, action, jaw position, and target), `[contact-evidence]`, `[contact-evidence-detail]`, `[release-sample]`, and `[release-evidence]`. If a contact or drift gate fails, retain its `verification_error` and latest reported pose. A phase marker or a close signal alone is not contact or grasp evidence.
 
----
+## Assessment rule
 
-## Potential Issues and Diagnosis
-
-### Issue 1: RG2 Fingers Don't Move
-
-**Symptoms:**
-- Log shows "RG2 signal: close" but fingers remain open in CoppeliaSim
-- Tube falls during LIFT
-
-**Diagnosis:**
-1. Check RG2 Lua script is attached to gripper model in scene
-2. Verify signal name matches: `sim.getStringSignal("rg2_control")` in Lua script
-3. Confirm signal values: `"open"` and `"close"` (lowercase)
-
-**Next Steps:**
-- Run RG2 diagnostic: `simulation/scenes/rg2_functional_test.ttt`
-- Check CoppeliaSim console for Lua script errors
-
-### Issue 2: Tube Falls During LIFT
-
-**Symptoms:**
-- Gripper closes visually, but tube doesn't rise with TCP
-- Log shows "tube lost" alarm or large relative-pose drift
-
-**Diagnosis:**
-1. Visual: Did fingers actually contact tube? (might be positioned incorrectly)
-2. Check tube mass: `config/test_tube.yaml` shows 10 g (provisional)
-3. Check grasp point: Currently 75 mm above tube base
-
-**Root Causes:**
-- Fingers not positioned to grip tube center-of-mass
-- Tube too heavy for RG2 friction-based grasp
-- Tube slips due to insufficient friction coefficient
-
-**Next Steps:**
-- Measure actual tube mass (if physical tube available)
-- Adjust grasp approach position or orientation
-- Consider tube material/surface for friction
-
-### Issue 3: Relative-Pose Alarm Triggers
-
-**Symptoms:**
-- Log shows "Grasp monitor: tube drift 5.2 mm - ALARM"
-- Task stops during LIFT or DESTINATION_APPROACH
-
-**Diagnosis:**
-This is CORRECT behavior if tube is slipping. The alarm prevents continuing with a failed grasp.
-
-**Root Causes:**
-- Tube not firmly grasped (see Issue 2)
-- Tube geometry doesn't match configured dimensions
-- Grasp point inappropriate for tube center-of-mass
-
-**Next Steps:**
-- Increase drift limits temporarily to observe HOW MUCH slip occurs (data gathering)
-- Adjust grasp approach to better center-of-mass position
-- Verify tube dimensions match `config/test_tube.yaml`
-
-### Issue 4: Collision During Task Execution
-
-**Symptoms:**
-- Task stops with collision detected message
-- Collision involves UR5 links or RG2 (not whitelisted pairs)
-
-**Diagnosis:**
-1. Check which handle pair collided in log
-2. Verify collision occurred during unexpected phase (not GRASP/LIFT/DESTINATION_APPROACH/LOWER)
-
-**Root Causes:**
-- Path planning issue (target unreachable without collision)
-- Tube/fixture geometry mismatch with configured positions
-- Collision whitelist too restrictive
-
-**Next Steps:**
-- Review collision whitelist in `src/task_controller/collision_monitor.py`
-- Adjust source/destination positions if fixtures are misplaced
-- Consider adding tube/pad collision to whitelist during LOWER phase
-
----
-
-## Expected Outcomes
-
-### Best Case (Full Success)
-
-```
-✓ Task completed all phases
-✓ RG2 actuation confirmed (fingers opened and closed on command)
-✓ Tube grasped and held throughout LIFT, DESTINATION_APPROACH, LOWER
-✓ Relative-pose drift stayed within limits (< 3 mm, < 5 deg)
-✓ Tube placed at destination (placement accuracy measurement blocked on reference frame)
-✓ Zero unintended collisions
-
-Result: Package 4 VALIDATED
-Next: Define placement reference frame, proceed to Package 5 (30-trial repeatability)
-```
-
-### Partial Success (Grasp Fails)
-
-```
-✓ Phases completed: HOME, SOURCE_APPROACH, GRASP, LIFT (partial)
-✓ RG2 actuation confirmed (gripper closed)
-✗ Tube fell during LIFT
-✗ Relative-pose alarm triggered at 4.8 mm drift
-
-Result: Package 4 PARTIAL — RG2 signals work, grasp strength insufficient
-Next: Adjust grasp point, verify tube mass, increase friction, or redefine grasp approach
-```
-
-### Early Failure (Before Grasp)
-
-```
-✓ Phases completed: HOME, SOURCE_APPROACH (partial)
-✗ Collision detected: UR5/tube before GRASP phase
-
-Result: Path planning issue, NOT a Package 4 failure
-Next: Review source approach target, adjust clearance, or verify tube position
-```
-
----
-
-## Post-Test Actions
-
-### 1. Save Evidence
-
-```powershell
-# Log already saved with timestamp
-# Verify file exists
-Get-Item results/package4_grasp_test_live_*.log
-
-# Optional: Save CoppeliaSim scene final state for review
-# (Save scene manually in CoppeliaSim as results/package4_final_state_<timestamp>.ttt)
-```
-
-### 2. Update Documentation
-
-**If Package 4 PASSES:**
-
-Update `AGENTS.md` current status:
-```
-Package 4 is VALIDATED: live test on <date> confirmed RG2 signal-based grasp,
-tube held during LIFT/DESTINATION_APPROACH/LOWER with drift within limits
-(< 3 mm, < 5 deg).
-```
-
-Update `docs/BASELINE_AUDIT_STAGE_0.1.md` Section 15.2:
-```
-Package 4: ✅ VALIDATED | Live test <date>: RG2 actuation confirmed,
-grasp successful, relative-pose monitoring operational | —
-```
-
-**If Package 4 PARTIAL or FAILS:**
-
-Document findings:
-- What worked (RG2 actuation? collision-free motion?)
-- What failed (grasp strength? drift limits? positioning?)
-- Root cause hypothesis
-- Recommended fix
-
-### 3. Decision Point
-
-**If Package 4 passes:**
-- Define placement reference frame (tube-local point, world frame)
-- Implement placement error calculation
-- Prepare for Package 5 (30-trial repeatability batch)
-
-**If Package 4 fails:**
-- Address grasp issue (adjust approach, verify tube properties, tune friction)
-- Retest Package 4 until grasp is reliable
-- Do NOT proceed to Package 5 until grasp is proven
-
----
-
-## Test Approval
-
-**Risk Level:** MEDIUM
-- Motion executes in live simulator
-- Collision monitoring is validated (Package 3), but task-specific collisions possible
-- No physical robot involved (simulation only)
-
-**Prerequisites Confirmed:**
-- ✅ Package 3 validated (collision monitoring, kinematics, motion control)
-- ✅ Collision-free scene available (LabForge.ttt = LabForge_1.ttt)
-- ✅ Preflight passes
-- ✅ Emergency stop available (CoppeliaSim stop simulation button)
-
-**Human Supervision Required:**
-- ✅ Operator monitors CoppeliaSim window throughout test
-- ✅ Operator prepared to stop simulation if unexpected behavior occurs
-- ✅ Operator records grasp success/failure and any anomalies
-
-**Approval Status:** READY FOR OWNER EXECUTION
-
----
-
-**Test Prepared By:** Kiro AI Agent  
-**Test Approved By:** _(Owner to sign off before execution)_  
-**Test Execution Date:** _(To be recorded)_  
-**Test Result:** _(To be recorded after execution)_
+Package 4 remains **not validated** until the complete log and operator observations are supplied and assessed. Offline tests cannot establish live contact. A failure is retained as a measured result; it is not a pass and does not authorize tuning prohibited values. No Package 5 or 30-trial work is authorized by this gate.

@@ -2,7 +2,7 @@
 
 ## Project one-liner
 
-LabForge is a terminal-controlled UR5 + OnRobot RG2 single test-tube pick-and-place prototype for CoppeliaSim using the ZeroMQ Remote API v2 on port 24020.
+LabForge is a terminal-controlled UR5 + OnRobot RG2 single test-tube **CoppeliaSim simulation prototype** using ZeroMQ Remote API v2 on port 24020. It is not validated medical or laboratory equipment and is not a real-hardware controller.
 
 ## Hard rules
 
@@ -16,7 +16,8 @@ LabForge is a terminal-controlled UR5 + OnRobot RG2 single test-tube pick-and-pl
 ## Current status
 
 **For complete baseline status, see:**
-- **[docs/BASELINE_AUDIT_STAGE_0.1.md](docs/BASELINE_AUDIT_STAGE_0.1.md)** — Stage 0.1 evidence verification and root-cause correction (CURRENT)
+- **[docs/BASELINE_CLOSEOUT_STAGE_0.4.md](docs/BASELINE_CLOSEOUT_STAGE_0.4.md)** — current evidence closeout and package gates
+- [docs/BASELINE_AUDIT_STAGE_0.1.md](docs/BASELINE_AUDIT_STAGE_0.1.md) — historical audit; Package 3 pass/root-cause conclusions are superseded
 - [docs/BASELINE_AUDIT.md](docs/BASELINE_AUDIT.md) — Stage 0 comprehensive audit (collision analysis superseded)
 
 Mirror of `docs/requirements.md`:
@@ -30,22 +31,24 @@ Mirror of `docs/requirements.md`:
 | Source and destination fixtures | Prototype positions are in `config/workspace.yaml`; each pad is a 30 mm radius, 4 mm thick disc | No real rack or slot is selected. Prototype positions, pad geometry, and clearances remain provisional. |
 | World frame | World origin `[0, 0, 0]`, +Z up in `config/workspace.yaml` | Prototype convention. Confirm it against the approved scene and robot base frame. |
 | Home target | `config/workspace.yaml targets.home` is the runtime source of truth; current prototype value is `[0.0, 0.15, 1.07]` m | This replaces the obsolete baseline placeholder `[0.0, -0.05, 0.95]` m. The inputs and pose remain provisional; a verified home-only run recorded 0.507 mm TCP position error and 0.017 deg orientation error at this target (phase2_home_only_live_measured.log). |
-| Tube pose reference at pick/place | Not defined | Blocker. Select the tube-local reference point and the world/task frame used for both poses. |
-| Placement translation error | Tube centre in the world frame; target error is under 5 mm | Owner-defined target and reference. Keep acceptance scoring blocked until the physical tube/destination centre definition is implemented and verified. |
-| Orientation tolerance | Not defined | Open. Confirm whether orientation is part of acceptance and specify its limit. |
-| Collision acceptance | Intended contacts: UR5 base at table mounting face; tube on source/destination pad; RG2 fingers on tube only during GRASP, LIFT, DESTINATION_APPROACH, or LOWER | The collision monitor checks non-adjacent UR5 visible-link pairs, UR5/RG2 inter-model collision, and UR5 visible links against the table; the named `ur5_base_table_mount` whitelist permits only the exact root/Table or base-link/Table handle pair, alongside state-gated exact finger/tube pairs. The grasp monitor also requires tube-centre relative-pose drift to stay within 3 mm and 5 degrees during LIFT, DESTINATION_APPROACH, and LOWER. Offline fake-simulator coverage passes; live collision/path/grasp validation remains a human-run gate and has not been claimed. |
-| Repeatability | At least 27 successful transfers in 30 consecutive trials | `--trials N` now reloads the scene for each run, saves each trial record, stops between trials, and aggregates the repeatability gate. No live batch has run; acceptance scoring remains blocked until the owner approves and verifies the placement reference frame and tolerance. |
+| Tube pose reference at pick/place | Simulation-only: generated cylinder geometric centre/object origin in world coordinates; destination Z is fixture Z plus half the configured tube length. | Explicitly approved in configuration for simulation scoring only; this is not a physical-tube reference. |
+| Placement translation error | Strictly under 5 mm; exactly 5 mm fails. Orientation is measured but unscored. | One YAML value supplies both runtime check and acceptance metadata. No live scored transfer has passed review. |
+| Asset licensing | UR5/RG2 originate from the installed CoppeliaSim Edu model library; local RG2 copy matches the inspected library file. | Redistribution rights are unresolved. Do not include scene/model binaries in source archives until verified. |
+| Collision acceptance | Intended contacts: UR5 base at table mounting face; tube on source/destination pad; RG2 fingers on tube during GRASP, LIFT, DESTINATION_APPROACH, LOWER, or RELEASE | The collision monitor checks non-adjacent UR5 visible-link pairs, UR5/RG2 inter-model collision, and UR5 visible links against the table; the named `ur5_base_table_mount` whitelist permits only the exact root/Table or base-link/Table handle pair, alongside state-gated exact finger/tube pairs. The grasp monitor also requires tube-centre relative-pose drift to stay within 3 mm and 5 degrees during LIFT, DESTINATION_APPROACH, and LOWER. Offline fake-simulator coverage is code-level only; retained live startup path checks fail on joint drift and UR5/Table collision. Live grasp validation remains open. |
+| Repeatability | Exactly 30 ordered trials in one batch; at least 27 scored successes and zero collision or safety-stop trials. | Offline records/aggregation enforce batch IDs, ordered indices, consistent identifiers, reset verification, immutable trial files, and safety-stop behavior. No live batch has run. |
 | Simulator/API baseline | CoppeliaSim Edu 4.11, ZeroMQ Remote API v2; endpoint defaults to port 24020 | Prototype baseline. Record exact simulator build, endpoint, and scene revision with each acceptance run. |
-| Reset procedure | Reload the saved LabForge scene before a run | Prototype behavior. Verify reset state and preserve the documented scene-replacement warning before acceptance trials. |
+| Reset procedure | Reload the saved LabForge scene before each run and verify the tube starts at the configured source pose | Offline check uses 1 µm and 0.001° comparison bounds as software consistency checks, not physical acceptance tolerances. Preserve the scene-replacement warning before live runs. |
 | Cycle time | Not specified | Open; task owner to set only if cycle time is an acceptance criterion. |
 
-Phase 0 remains open. Package 1 is complete. Package 2 is validated only for the provisional prototype; final acceptance remains open. Package 3 is VALIDATED: Stage 0.3 clearance diagnostic identified collision-free scene (LabForge_1.ttt), kinematic probe executed 46 steps with zero collisions and 0.042 mm TCP error. The 33-day startup collision blocker is resolved; collision root cause confirmed as scene-internal collision data inconsistency (not physics settling or insufficient clearance). Package 4 has no live grasp evidence. Package 5 has no live trials and remains blocked on placement reference frame definition.
+Current portfolio gate status is G0–G6 in [README.md](README.md) and [docs/requirements.md](docs/requirements.md). Package 3 is blocked: the latest retained live startup log records 0.000455043398 rad drift against a 0.00001 rad limit, and earlier motion records show an UR5/Table collision. No successful live contact grasp or repeatability batch is retained. Package 5 scoring and Package 6 batch integrity are implemented offline; they are not live-validated.
+
+The project is a simulation only. Do not describe configured tube/rack values as measured physical specifications or claim medical/lab use, hardware validation, or safety certification.
 
 ## Known gaps
 
-- Live collision/path validation has not been run after the expanded offline collision checks.
+- Retained live path checks fail during startup joint hold with joint drift followed by UR5/Table collision; no dynamic hold pass is recorded.
 - No successful live grasp with the relative-pose check has been recorded.
-- `--trials N` is implemented, but no live batch has run; completed task records remain unscored pending owner-approved placement inputs.
+- No complete live contact-based transfer or repeatability batch has run. Offline scoring metadata applies only to the generated simulation cylinder and does not establish physical acceptance.
 - RG2 `.ttm` licensing is unresolved.
 
 ## Where to look
@@ -58,7 +61,8 @@ Phase 0 remains open. Package 1 is complete. Package 2 is validated only for the
 
 ## Testing rules
 
-- Offline tests use the fake simulator through `pytest` (for example, `python -m pytest tests/test_pick_and_place.py`). Do not claim physics or live-simulation behavior from offline tests.
+- Offline tests use the fake simulator through `python -m pytest -q`; `pytest.ini` limits default discovery to `tests/`. Do not claim physics or live-simulation behavior from offline tests.
+- `src/rg2_functional_test.py` is a manually invoked integration check, not a pytest test. Run it only with its dedicated scene under operator supervision.
 - Live gates require CoppeliaSim and are run only by the human operator, with explicit approval for the exact scene/motion action.
 - When a human supplies a live log, analyze it and report the last stage, measured result, traceback if present, stop state, and repository status. Never assume that a live run passed without the log.
 - Retain complete live evidence under `results/` and never overwrite or discard failed logs.

@@ -14,8 +14,12 @@ import uuid
 from .kinematics import quat_to_matrix, rotation_error_degrees
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = {1, SCHEMA_VERSION}
 OUTCOMES = {"running", "success", "unscored", "failed", "aborted"}
+RESET_POSITION_TOLERANCE_M = 1e-6
+RESET_ORIENTATION_TOLERANCE_DEGREES = 1e-3
+PLACEMENT_NUMERIC_GUARD_M = 1e-12
 
 
 def _finite_number(value, label, *, positive=False):
@@ -39,6 +43,16 @@ def translation_error_m(expected_xyz, measured_xyz):
     return math.sqrt(sum((actual - target) ** 2 for target, actual in zip(expected, measured)))
 
 
+def strictly_under_tolerance(value, tolerance):
+    value = _finite_number(value, "measured tolerance value")
+    tolerance = _finite_number(tolerance, "tolerance", positive=True)
+    if value < 0:
+        raise ValueError("measured tolerance value cannot be negative")
+    return value < tolerance and not math.isclose(
+        value, tolerance, rel_tol=0.0, abs_tol=PLACEMENT_NUMERIC_GUARD_M
+    )
+
+
 def orientation_error_degrees(expected_xyzw, measured_xyzw):
     expected = quat_to_matrix(_vector(expected_xyzw, 4, "expected quaternion"))
     measured = quat_to_matrix(_vector(measured_xyzw, 4, "measured quaternion"))
@@ -47,11 +61,22 @@ def orientation_error_degrees(expected_xyzw, measured_xyzw):
 
 def new_trial_record(*, code_id=None, config_id=None, scene_id=None, simulator_version=None,
                      translation_tolerance_m=None, orientation_tolerance_degrees=None,
-                     reference_frame=None, reference_frame_approved=False):
+                     reference_frame=None, reference_frame_approved=False,
+                     translation_tolerance_approved=False, orientation_scored=False,
+                     approval_source=None, batch_id=None, trial_index=None):
     now = datetime.now(timezone.utc).isoformat()
+    if (batch_id is None) != (trial_index is None):
+        raise ValueError("batch_id and trial_index must be supplied together")
+    if batch_id is not None:
+        if not isinstance(batch_id, str) or not batch_id.strip():
+            raise ValueError("batch_id must be a non-empty string")
+        if isinstance(trial_index, bool) or not isinstance(trial_index, int) or trial_index < 1:
+            raise ValueError("trial_index must be a positive integer")
     return {
         "schema_version": SCHEMA_VERSION,
         "run_id": uuid.uuid4().hex,
+        "batch_id": batch_id,
+        "trial_index": trial_index,
         "started_at_utc": now,
         "finished_at_utc": None,
         "identifiers": {
@@ -74,11 +99,19 @@ def new_trial_record(*, code_id=None, config_id=None, scene_id=None, simulator_v
             "placement_orientation_error_degrees": None,
         },
         "acceptance": {
+            "placement_reference": reference_frame,
             "translation_tolerance_m": translation_tolerance_m,
             "orientation_tolerance_degrees": orientation_tolerance_degrees,
             "reference_frame_approved": bool(reference_frame_approved),
+            "translation_tolerance_approved": bool(translation_tolerance_approved),
+            "approval_source": approval_source,
+            "orientation_scored": bool(orientation_scored),
         },
+        "reset_verification": None,
+        "safety_stop": False,
+        "safety_stop_reason": None,
         "collision_events": [],
+        "contact_observations": [],
     }
 
 
@@ -159,16 +192,43 @@ def finalize_trial(record, outcome, *, total_duration_seconds, failure_stage=Non
 
 
 def validate_trial_record(record):
-    if not isinstance(record, dict) or record.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"trial record schema_version must be {SCHEMA_VERSION}")
+    if (not isinstance(record, dict)
+            or record.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS):
+        raise ValueError(
+            f"trial record schema_version must be one of {sorted(SUPPORTED_SCHEMA_VERSIONS)}"
+        )
+    schema_version = record["schema_version"]
     if not isinstance(record.get("run_id"), str) or not record["run_id"].strip():
         raise ValueError("trial record run_id is required")
+    if schema_version >= 2:
+        batch_id = record.get("batch_id")
+        trial_index = record.get("trial_index")
+        if (batch_id is None) != (trial_index is None):
+            raise ValueError("trial record batch_id and trial_index must be supplied together")
+        if batch_id is not None:
+            if not isinstance(batch_id, str) or not batch_id.strip():
+                raise ValueError("trial record batch_id must be a non-empty string")
+            if isinstance(trial_index, bool) or not isinstance(trial_index, int) or trial_index < 1:
+                raise ValueError("trial record trial_index must be a positive integer")
+        if not isinstance(record.get("safety_stop"), bool):
+            raise ValueError("trial record safety_stop must be a boolean")
+        if record["safety_stop"] and (
+            not isinstance(record.get("safety_stop_reason"), str)
+            or not record["safety_stop_reason"].strip()
+        ):
+            raise ValueError("safety-stop trial requires a safety_stop_reason")
     if record.get("outcome") not in OUTCOMES:
         raise ValueError("trial record outcome is invalid")
     if not isinstance(record.get("collision_events"), list):
         raise ValueError("trial record collision_events must be a list")
     if any(not isinstance(event, dict) or not event for event in record["collision_events"]):
         raise ValueError("trial record collision events must be non-empty objects")
+    contact_observations = record.get("contact_observations", [])
+    if not isinstance(contact_observations, list) or any(
+        not isinstance(observation, dict) or not observation
+        for observation in contact_observations
+    ):
+        raise ValueError("trial record contact_observations must be a list of non-empty objects")
     try:
         started_at = datetime.fromisoformat(record["started_at_utc"])
     except (TypeError, ValueError) as exc:
@@ -209,6 +269,56 @@ def validate_trial_record(record):
         raise ValueError("trial record measurement and acceptance objects are required")
     if not isinstance(identifiers, dict):
         raise ValueError("trial record identifiers object is required")
+    reset_verification = record.get("reset_verification")
+    if reset_verification is not None:
+        if not isinstance(reset_verification, dict):
+            raise ValueError("trial record reset_verification must be an object or null")
+        if not isinstance(reset_verification.get("verified"), bool):
+            raise ValueError("reset_verification.verified must be a boolean")
+        if schema_version >= 2:
+            expected_reset_pose = _vector(
+                reset_verification.get("expected_tube_pose_xyzw"), 7,
+                "reset expected tube pose",
+            )
+            observed_reset_pose = _vector(
+                reset_verification.get("observed_tube_pose_xyzw"), 7,
+                "reset observed tube pose",
+            )
+            reset_position = _finite_number(
+                reset_verification.get("position_error_m"), "reset position error"
+            )
+            reset_orientation = _finite_number(
+                reset_verification.get("orientation_error_degrees"),
+                "reset orientation error",
+            )
+            reset_position_limit = _finite_number(
+                reset_verification.get("position_tolerance_m"),
+                "reset position tolerance",
+                positive=True,
+            )
+            reset_orientation_limit = _finite_number(
+                reset_verification.get("orientation_tolerance_degrees"),
+                "reset orientation tolerance",
+                positive=True,
+            )
+            calculated_position = translation_error_m(
+                expected_reset_pose[:3], observed_reset_pose[:3]
+            )
+            calculated_orientation = orientation_error_degrees(
+                expected_reset_pose[3:], observed_reset_pose[3:]
+            )
+            if not math.isclose(reset_position, calculated_position, rel_tol=0, abs_tol=1e-12):
+                raise ValueError("recorded reset position error does not match the stored poses")
+            if not math.isclose(
+                reset_orientation, calculated_orientation, rel_tol=0, abs_tol=1e-9
+            ):
+                raise ValueError("recorded reset orientation error does not match the stored poses")
+            expected_verified = (
+                reset_position <= reset_position_limit
+                and reset_orientation <= reset_orientation_limit
+            )
+            if reset_verification["verified"] != expected_verified:
+                raise ValueError("reset_verification.verified does not match its stored measurements")
 
     if record["outcome"] == "success":
         required_ids = ("code", "config", "scene", "simulator_version")
@@ -219,10 +329,24 @@ def validate_trial_record(record):
             raise ValueError("successful trial cannot contain a failure outcome")
         if record["collision_events"]:
             raise ValueError("trial with collision events cannot be successful")
+        if record.get("safety_stop") is True:
+            raise ValueError("trial with a safety stop cannot be successful")
         if not isinstance(measurement.get("reference_frame"), str) or not measurement["reference_frame"].strip():
             raise ValueError("successful trial requires an approved measurement reference frame")
+        if (schema_version >= 2
+                and acceptance.get("placement_reference") != measurement["reference_frame"]):
+            raise ValueError("successful trial reference must match its acceptance metadata")
         if acceptance.get("reference_frame_approved") is not True:
             raise ValueError("successful trial requires owner approval of its measurement reference frame")
+        if schema_version >= 2:
+            if acceptance.get("translation_tolerance_approved") is not True:
+                raise ValueError("successful trial requires approval of its translation tolerance")
+            if not isinstance(acceptance.get("approval_source"), str) or not acceptance["approval_source"].strip():
+                raise ValueError("successful trial requires acceptance approval metadata")
+            if acceptance.get("orientation_scored") is not False:
+                raise ValueError("orientation must remain unscored until an orientation limit is approved")
+            if not isinstance(reset_verification, dict) or reset_verification.get("verified") is not True:
+                raise ValueError("successful trial requires a verified deterministic reset pose")
         poses = {}
         for name in ("start_tube_pose_xyzw", "expected_tube_pose_xyzw", "final_tube_pose_xyzw"):
             poses[name] = _vector(measurement.get(name), 7, name)
@@ -236,8 +360,9 @@ def validate_trial_record(record):
         translation_limit = _finite_number(
             acceptance.get("translation_tolerance_m"), "accepted translation tolerance", positive=True
         )
-        if translation > translation_limit:
-            raise ValueError("placement translation error exceeds the accepted tolerance")
+        if (not strictly_under_tolerance(translation, translation_limit)
+                if schema_version >= 2 else translation > translation_limit):
+            raise ValueError("placement translation error must be under the accepted tolerance")
         calculated_translation = translation_error_m(
             poses["expected_tube_pose_xyzw"][:3], poses["final_tube_pose_xyzw"][:3]
         )
@@ -341,6 +466,11 @@ class TrialRecorder:
     def record_collision(self, event):
         record_collision_event(self.record, event)
 
+    def record_contact_observation(self, observation):
+        if not isinstance(observation, dict) or not observation:
+            raise ValueError("contact observation must be a non-empty mapping")
+        self.record.setdefault("contact_observations", []).append(observation)
+
     def finish(self, outcome, *, failure_stage=None, failure_message=None):
         if self.path is not None:
             raise RuntimeError("trial was already finalized and saved")
@@ -362,6 +492,14 @@ def validate_trial_series(records):
     run_ids = [record["run_id"] for record in records]
     if len(set(run_ids)) != len(run_ids):
         raise ValueError("trial series contains duplicate run IDs")
+    batch_ids = {record.get("batch_id") for record in records}
+    if len(batch_ids) > 1:
+        raise ValueError("trial series contains mixed batch IDs or mixes batch and standalone records")
+    trial_indexes = [
+        record.get("trial_index") for record in records if record.get("trial_index") is not None
+    ]
+    if len(set(trial_indexes)) != len(trial_indexes):
+        raise ValueError("trial series contains duplicate trial indexes")
     for field in ("code", "config", "scene", "simulator_version"):
         identifiers = {record["identifiers"].get(field) for record in records
                        if record["identifiers"].get(field) is not None}
@@ -370,10 +508,12 @@ def validate_trial_series(records):
     return records
 
 
-def load_trial_records(results_directory="results"):
+def load_trial_records(results_directory="results", *, batch_id=None):
     directory = Path(results_directory)
     if not directory.is_dir():
         return []
+    if batch_id is not None and (not isinstance(batch_id, str) or not batch_id.strip()):
+        raise ValueError("batch_id filter must be a non-empty string")
     records = []
     for path in sorted(directory.glob("trial-*.json")):
         try:
@@ -381,6 +521,8 @@ def load_trial_records(results_directory="results"):
                 record = json.load(stream)
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"could not load trial record {path}: {exc}") from exc
+        if batch_id is not None and record.get("batch_id") != batch_id:
+            continue
         try:
             validate_trial_record(record)
         except ValueError as exc:
@@ -388,7 +530,43 @@ def load_trial_records(results_directory="results"):
         if path.name != f"trial-{record['run_id']}.json":
             raise ValueError(f"trial filename does not match run_id: {path}")
         records.append(record)
+    if batch_id is not None:
+        records.sort(key=lambda record: record["trial_index"])
     return validate_trial_series(records)
+
+
+def validate_trial_batch(records, *, expected_batch_id=None, expected_count=30):
+    records = validate_trial_series(records)
+    if len(records) != expected_count:
+        raise ValueError(f"batch requires exactly {expected_count} records; found {len(records)}")
+    batch_ids = {record.get("batch_id") for record in records}
+    if len(batch_ids) != 1 or None in batch_ids:
+        raise ValueError("batch records must all contain one batch ID")
+    batch_id = next(iter(batch_ids))
+    if expected_batch_id is not None and batch_id != expected_batch_id:
+        raise ValueError("batch records do not match the requested batch ID")
+    indexes = [record.get("trial_index") for record in records]
+    required_indexes = list(range(1, expected_count + 1))
+    if indexes != required_indexes:
+        raise ValueError("batch trial indexes must be unique and ordered from 1 through the expected count")
+    start_times = [datetime.fromisoformat(record["started_at_utc"]) for record in records]
+    if any(not isinstance(record.get("finished_at_utc"), str) for record in records):
+        raise ValueError("batch records must be finalized before execution order is verified")
+    finish_times = [datetime.fromisoformat(record["finished_at_utc"]) for record in records]
+    if any(current < previous for previous, current in zip(start_times, start_times[1:])):
+        raise ValueError("batch start timestamps do not follow trial index order")
+    if any(finished > next_started for finished, next_started in zip(finish_times, start_times[1:])):
+        raise ValueError("batch trial time intervals overlap or are out of execution order")
+    return records
+
+
+def load_trial_batch(results_directory, batch_id, *, expected_count=30):
+    records = load_trial_records(results_directory, batch_id=batch_id)
+    return validate_trial_batch(
+        records,
+        expected_batch_id=batch_id,
+        expected_count=expected_count,
+    )
 
 
 def aggregate_trials(records):
@@ -405,21 +583,50 @@ def aggregate_trials(records):
         len({record["identifiers"][field] for record in records}) == 1
         for field in required_identifiers
     )
+    batch_ids = {record.get("batch_id") for record in records}
+    batch_id = next(iter(batch_ids)) if len(batch_ids) == 1 else None
+    batch_identity_complete = (
+        total == 30
+        and batch_id is not None
+        and all(isinstance(record.get("trial_index"), int) for record in records)
+    )
+    batch_ordered = False
+    if batch_identity_complete:
+        try:
+            validate_trial_batch(records, expected_batch_id=batch_id, expected_count=30)
+            batch_ordered = True
+        except ValueError:
+            batch_ordered = False
+    reset_verified = all(
+        isinstance(record.get("reset_verification"), dict)
+        and record["reset_verification"].get("verified") is True
+        for record in records
+    )
+    outcomes_complete = all(record["outcome"] in {"success", "failed"} for record in records)
+    collision_trials = sum(bool(record["collision_events"]) for record in records)
+    safety_stop_trials = sum(record.get("safety_stop") is True for record in records)
     return {
+        "batch_id": batch_id,
         "trials": total,
         "successes": successes,
         "failures": sum(record["outcome"] == "failed" for record in records),
         "aborted": sum(record["outcome"] == "aborted" for record in records),
         "unscored": sum(record["outcome"] == "unscored" for record in records),
         "running": sum(record["outcome"] == "running" for record in records),
-        "collision_trials": sum(bool(record["collision_events"]) for record in records),
+        "collision_trials": collision_trials,
+        "safety_stop_trials": safety_stop_trials,
         "success_rate": (successes / total) if total else 0.0,
         "identifiers_complete": identifiers_complete,
         "identifiers_consistent": identifiers_consistent,
+        "batch_identity_complete": batch_identity_complete,
+        "batch_ordered": batch_ordered,
+        "reset_verified": reset_verified,
+        "outcomes_complete": outcomes_complete,
         "meets_27_of_30_gate": (
             total == 30 and successes >= 27
+            and batch_identity_complete and batch_ordered
             and identifiers_consistent
-            and all(record["outcome"] in {"success", "failed", "aborted"} for record in records)
-            and not any(record["collision_events"] for record in records)
+            and reset_verified and outcomes_complete
+            and collision_trials == 0 and safety_stop_trials == 0
         ),
     }

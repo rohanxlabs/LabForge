@@ -1,4 +1,6 @@
-# Stage 0.3 Implementation Complete - Ready for Live Test
+# Stage 0.3 Implementation Complete - Ready for Live Test (Historical)
+
+> **Superseded.** Live diagnostic/path runs are present in `results/`; this checklist is no longer the current gate. See [docs/BASELINE_CLOSEOUT_STAGE_0.4.md](docs/BASELINE_CLOSEOUT_STAGE_0.4.md).
 
 **Date**: 2026-01-26  
 **Status**: Implementation complete; requires owner approval for live test  

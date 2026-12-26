@@ -1,4 +1,6 @@
-# Package 3 Path-Check Fix - IK Branch Jump Resolution
+# Package 3 Path-Check Fix - IK Branch Jump Resolution (Historical)
+
+> **Superseded for current package status.** Retain the original investigation and failure history. Kinematic path evidence does not establish dynamic joint holding; later live logs show startup joint drift and collision. See [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md).
 
 **Date:** 2026-01-26  
 **Issue:** Path-check failed with IK branch jump error when moving to home after kinematic probe  

@@ -1,0 +1,23 @@
+# Simulator binaries include CoppeliaSim library-derived assets; redistribution
+# rights are unconfirmed. Obtain them from a properly licensed local install.
+simulation/models/**/*.ttm export-ignore
+simulation/models/*/*.ttm export-ignore
+simulation/scenes/**/*.ttt export-ignore
+simulation/scenes/*.ttt export-ignore
+docs/grippers/inventories/rg2_current_scene_inspection_20261223.json export-ignore
+
+# Exclude repeated raw diagnostic exports; keep the curated report and summary.
+docs/grippers/inventories/rg2_controller_results_*.json export-ignore
+
+# Do not place local environments, caches, temporary files, or raw logs in source archives.
+.venv/ export-ignore
+**/.venv/** export-ignore
+**/__pycache__/** export-ignore
+**/.pytest_cache/** export-ignore
+*.tmp export-ignore
+*.temp export-ignore
+*.bak export-ignore
+*.log export-ignore
+*.swp export-ignore
+*.swo export-ignore
+labforge-pick-and-place.patch export-ignore

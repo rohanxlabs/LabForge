@@ -7,12 +7,8 @@ Tests --measure-startup-clearance and --compare-scene validation.
 import sys
 from pathlib import Path
 
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent / "src"))
-
-# Import only the parse_args function (avoid import errors from other modules)
 import argparse
-from pick_and_place import parse_args
+from src.pick_and_place import parse_args
 
 
 def test_measure_startup_clearance_flag():

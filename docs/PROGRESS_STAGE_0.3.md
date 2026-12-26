@@ -1,4 +1,6 @@
-# Stage 0.3 Progress Summary
+# Stage 0.3 Progress Summary (Historical)
+
+> **Superseded.** This document predates retained live runs and still says a live test is awaiting approval. Preserve it as history; the current evidence ledger is [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md).
 
 **Date**: 2026-01-26  
 **Commit**: `3ad4eff` - Stage 0.3: Add dynamic clearance diagnostic  

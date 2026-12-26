@@ -1,4 +1,6 @@
-# WP03 Motor Configuration Fix Status
+# WP03 Motor Configuration Fix Status — Historical
+
+> **Superseded status and procedure.** This report preserves earlier motor-configuration attempts and proposed steps. Do not treat the old “fix applied” wording or suggested physical values as validated. Current evidence and gates are in [BASELINE_CLOSEOUT_STAGE_0.4.md](BASELINE_CLOSEOUT_STAGE_0.4.md).
 
 **Date**: 2025-12-25  
 **Issue**: Zero-joints startup causes massive joint drift (up to 96.7° by step 3) → collision  
